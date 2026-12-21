@@ -1,0 +1,6 @@
+description,supplier_name,category,amount,bill_date,due_date,notes
+December Office Rent,Metro Workspace Co,Rent & Utilities,55000.00,2026-12-01,2026-12-22,Monthly lease
+Cloud Infrastructure,AWS Cloud India,Software & Subscriptions,18500.00,2026-12-05,2026-12-20,Production servers
+Contract Design Support,PixelCraft Freelancers,Salaries & Contractors,42000.00,2026-12-10,2026-12-26,November design hours
+Office Broadband Plan,Fibernet Broadband,Rent & Utilities,3500.00,2026-12-08,2026-12-18,Fiber internet
+Quarterly Advisory Fee,Pulse Payroll Advisors,Professional Fees,22000.00,2026-12-12,2027-01-05,Bookkeeping review

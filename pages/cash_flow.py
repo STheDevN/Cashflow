@@ -1,0 +1,292 @@
+"""Cash Flow Management & Deterministic 30/60/90-day Forecast page (PRD Section 8.8)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from src.database.connection import get_db_session
+from src.schemas.cashflow import CashTransactionCreate
+from src.services.cashflow_service import CashFlowService
+from src.services.forecast_service import ForecastService
+from src.services.payables_service import PayablesService
+from src.utils.money import ZERO
+from src.utils.ui_helpers import (
+    flash_message,
+    fmt_dt,
+    fmt_money,
+    render_empty_state,
+    render_kpi_card,
+    render_page_header,
+    require_auth,
+)
+
+user_id, business_id, ctx = require_auth()
+as_of = ctx["as_of"]
+
+render_page_header(
+    "Cash Flow & Forecast",
+    "Inspect actual cash movements alongside a transparent, assumption-driven 30/60/90-day estimate.",
+    right_meta=f"Opening balance effective: {fmt_dt(ctx['opening_cash_date'])}",
+)
+
+ctrl1, ctrl2, ctrl3 = st.columns([1.2, 1.2, 2.2])
+with ctrl1:
+    horizon = st.selectbox("Forecast horizon", [30, 60, 90], format_func=lambda d: f"{d} Days", index=0)
+with ctrl2:
+    granularity = st.selectbox("Display interval", ["day", "week", "month"], format_func=str.title, index=1 if horizon >= 60 else 0)
+with ctrl3:
+    st.markdown(
+        '<div class="cfiq-disclaimer" style="margin-top:0;">'
+        '<strong>Estimate Disclosure:</strong> Projected figures are deterministic estimates based on recorded '
+        'expected/due dates — not guaranteed future cash flows. Actual and projected values are displayed separately.'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+with get_db_session() as db:
+    cash_svc = CashFlowService(db)
+    fc_svc = ForecastService(db)
+    cash_bal = cash_svc.get_cash_balance(user_id, business_id, as_of=as_of)
+    fc = fc_svc.generate_forecast(user_id, business_id, horizon_days=horizon, granularity=granularity, as_of=as_of)
+    actual_txs = cash_svc.list_transactions(user_id, business_id, include_reversed=True)
+    planned_txs = cash_svc.list_planned_items(user_id, business_id)
+
+# KPI Row
+k1, k2, k3, k4 = st.columns(4)
+with k1:
+    render_kpi_card("Current Actual Cash", fmt_money(fc.opening_cash, ctx), f"Recorded through {fmt_dt(as_of)}", "slate")
+with k2:
+    render_kpi_card(f"Expected Inflows ({horizon}d)", fmt_money(fc.total_expected_inflows, ctx), "Scheduled invoices + planned", "green")
+with k3:
+    render_kpi_card(f"Expected Outflows ({horizon}d)", fmt_money(fc.total_expected_outflows, ctx), "Scheduled payables + planned", "red")
+with k4:
+    render_kpi_card(
+        f"Projected Closing ({horizon}d)",
+        fmt_money(fc.projected_closing_cash, ctx),
+        f"Lowest: {fmt_money(fc.lowest_projected_cash, ctx)} ({fmt_dt(fc.lowest_projected_date)})",
+        "red" if fc.threshold_breach_dates else "blue",
+    )
+
+if fc.threshold_breach_dates:
+    st.error(
+        f"⚠️ **Minimum Cash Threshold Alert:** Projected balance dips below "
+        f"**{fmt_money(fc.minimum_cash_threshold, ctx)}** on **{len(fc.threshold_breach_dates)}** day(s), "
+        f"first crossing on **{fmt_dt(fc.threshold_breach_dates[0])}**."
+    )
+
+if fc.excluded_overdue_receivables > ZERO or fc.excluded_unscheduled_payables > ZERO:
+    st.warning(
+        f"**Excluded from automatic timeline for transparency:** "
+        f"Overdue receivables without future expected collection date: **{fmt_money(fc.excluded_overdue_receivables, ctx)}** · "
+        f"Unscheduled/overdue payables: **{fmt_money(fc.excluded_unscheduled_payables, ctx)}**. "
+        "Review the Assumptions tab to schedule expected dates."
+    )
+
+st.write("")
+tab_fc, tab_assumptions, tab_ledger, tab_add = st.tabs(
+    ["📈 Projected Balance", "🔍 Forecast Assumptions", "📒 Actual Cash Ledger", "➕ Add Cash / Planned Entry"]
+)
+
+with tab_fc:
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="Expected Inflows (Est.)",
+            x=[p.period_label for p in fc.points],
+            y=[float(p.expected_inflows) for p in fc.points],
+            marker_color="rgba(5, 150, 105, 0.55)",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Expected Outflows (Est.)",
+            x=[p.period_label for p in fc.points],
+            y=[-float(p.expected_outflows) for p in fc.points],
+            marker_color="rgba(220, 38, 38, 0.55)",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            name="Projected Closing Cash (Est.)",
+            x=[p.period_label for p in fc.points],
+            y=[float(p.closing_cash) for p in fc.points],
+            mode="lines+markers",
+            line=dict(color="#2563eb", width=2.8, dash="dash"),
+            marker=dict(size=6),
+        )
+    )
+    if fc.minimum_cash_threshold > ZERO:
+        fig.add_hline(
+            y=float(fc.minimum_cash_threshold),
+            line_dash="dot",
+            line_color="#dc2626",
+            annotation_text=f"Minimum threshold ({fmt_money(fc.minimum_cash_threshold, ctx)})",
+        )
+    fig.update_layout(
+        barmode="relative",
+        height=370,
+        margin=dict(l=10, r=10, t=25, b=10),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        yaxis=dict(gridcolor="#e2e8f0"),
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader(f"{horizon}-Day Projection Table (Reconciles with Chart)")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Period": p.period_label,
+                    "Opening Cash": fmt_money(p.opening_cash, ctx),
+                    "Expected Inflows": fmt_money(p.expected_inflows, ctx),
+                    "Expected Outflows": fmt_money(p.expected_outflows, ctx),
+                    "Net Movement": fmt_money(p.net_movement, ctx),
+                    "Closing Cash (Est.)": fmt_money(p.closing_cash, ctx),
+                    "Below Threshold": "⚠ Yes" if p.below_threshold else "No",
+                }
+                for p in fc.points
+            ]
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+with tab_assumptions:
+    st.subheader("Contributing Records & Explicit Assumptions")
+    st.caption("Edit expected collection dates on Invoices or expected payment dates on Payables to refine this forecast.")
+    if fc.assumptions:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Included": "✓ Included" if a.included else "○ Excluded",
+                        "Type": a.entity_type.replace("_", " ").title(),
+                        "Reference": a.reference,
+                        "Counterparty": a.counterparty,
+                        "Direction": a.direction.title(),
+                        "Amount": fmt_money(a.amount, ctx),
+                        "Date": fmt_dt(a.scheduled_date),
+                        "Basis / Note": a.note,
+                    }
+                    for a in fc.assumptions
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        render_empty_state("No scheduled items in this horizon", "Issued invoices, unpaid payables, or planned entries will appear here.")
+
+    if planned_txs:
+        st.subheader("One-off Planned Cash Entries")
+        for p in planned_txs:
+            c1, c2 = st.columns([4.5, 1])
+            with c1:
+                st.write(f"- {fmt_dt(p.transaction_date)} · **{p.transaction_type.title()}** · {p.description} — **{fmt_money(p.amount, ctx)}**")
+            with c2:
+                if st.button("Remove", key=f"rm_plan_{p.id}", use_container_width=True):
+                    with get_db_session() as db:
+                        CashFlowService(db).reverse_transaction(user_id, business_id, p.id)
+                    st.rerun()
+
+with tab_ledger:
+    st.subheader("Actual Recorded Cash Transactions")
+    st.caption(
+        f"Formula: Opening ({fmt_money(cash_bal['opening_cash_balance'], ctx)} on {fmt_dt(cash_bal['opening_cash_date'])}) "
+        f"+ Inflows ({fmt_money(cash_bal['recorded_inflows'], ctx)}) "
+        f"- Outflows ({fmt_money(cash_bal['recorded_outflows'], ctx)}) "
+        f"+ Adjustments ({fmt_money(cash_bal['adjustments'], ctx)}) "
+        f"= **{fmt_money(cash_bal['current_cash'], ctx)}**"
+    )
+    if cash_bal["excluded_prior_tx_count"] > 0:
+        st.info(
+            f"{cash_bal['excluded_prior_tx_count']} historical transaction(s) dated before your opening balance effective date "
+            f"({fmt_dt(cash_bal['opening_cash_date'])}) are excluded from the current cash balance to avoid double-counting."
+        )
+    if actual_txs:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Date": fmt_dt(tx.transaction_date),
+                        "Type": tx.transaction_type.title(),
+                        "Source": tx.source_type.replace("_", " ").title(),
+                        "Description": tx.description,
+                        "Amount": fmt_money(tx.amount, ctx),
+                        "Status": "Reversed" if tx.is_reversed else "Active",
+                    }
+                    for tx in actual_txs
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+        manual_active = [t for t in actual_txs if t.source_type == "manual" and not t.is_reversed]
+        if manual_active:
+            with st.expander("Reverse a manual cash transaction"):
+                opts = {f"{fmt_dt(t.transaction_date)} · {t.description} ({fmt_money(t.amount, ctx)})": t.id for t in manual_active}
+                sel = st.selectbox("Select transaction", list(opts.keys()))
+                if st.button("Reverse Selected Transaction"):
+                    with get_db_session() as db:
+                        CashFlowService(db).reverse_transaction(user_id, business_id, opts[sel])
+                    flash_message("success", "Transaction reversed.")
+                    st.rerun()
+    else:
+        render_empty_state("No cash transactions yet", "Record payments against invoices/payables or add a manual entry.")
+
+with tab_add:
+    with get_db_session() as db:
+        exp_cats = PayablesService(db).list_categories(user_id, business_id, "expense")
+        inc_cats = PayablesService(db).list_categories(user_id, business_id, "income")
+
+    st.subheader("Add Actual Cash Movement or One-off Planned Forecast Item")
+    # Keep mode and direction outside the form so date defaults, allowed types, and categories update live.
+    entry_kind = st.radio(
+        "Entry mode",
+        ["planned", "manual"],
+        format_func=lambda v: "Planned future cash item (affects forecast only)" if v == "planned" else "Actual recorded cash movement (affects current cash)",
+        horizontal=True,
+        key="cf_entry_kind",
+    )
+    allowed_directions = ["inflow", "outflow"] if entry_kind == "planned" else ["inflow", "outflow", "adjustment"]
+    tx_type = st.selectbox("Direction", allowed_directions, key=f"cf_tx_type_{entry_kind}")
+    cat_pool = inc_cats if tx_type == "inflow" else exp_cats
+    cat_opts = {"— None —": None}
+    for c in cat_pool:
+        cat_opts[c.name] = c.id
+
+    with st.form(f"add_cash_tx_form_{entry_kind}_{tx_type}"):
+        c1, c2 = st.columns(2)
+        with c1:
+            amount_label = "Amount (negative allowed for adjustments)" if tx_type == "adjustment" else "Amount"
+            amount = st.number_input(amount_label, value=0.0, step=500.0, format="%.2f")
+            cat_choice = st.selectbox("Category (optional)", list(cat_opts.keys()))
+        with c2:
+            tx_date = st.date_input("Date", value=as_of + timedelta(days=7) if entry_kind == "planned" else as_of)
+            desc = st.text_input("Description *", placeholder="e.g., Expected grant payout or one-off equipment purchase")
+        if st.form_submit_button("Save Entry", type="primary", use_container_width=True):
+            try:
+                with get_db_session() as db:
+                    CashFlowService(db).record_transaction(
+                        user_id,
+                        business_id,
+                        CashTransactionCreate(
+                            transaction_type=tx_type,
+                            amount=Decimal(str(amount)),
+                            transaction_date=tx_date,
+                            description=desc,
+                            category_id=cat_opts[cat_choice],
+                            source_type=entry_kind,
+                        ),
+                    )
+                flash_message("success", "Cash entry saved!")
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))

@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+dist/
+build/
+*.egg-info/
+
+# Testing & Quality
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+credentials.json
+service-account*.json
+
+# Databases (SQLite local files & journals)
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Uploads, Exports & Logs
+uploads/
+exports/
+tmp/
+logs/
+*.log
+
+# Backups & Temp Editor Files
+*.bak
+*.swp
+*~
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

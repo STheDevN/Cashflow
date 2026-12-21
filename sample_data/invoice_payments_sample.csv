@@ -1,0 +1,3 @@
+invoice_number,amount,payment_date,payment_method,reference,notes
+INV-2026-201,50000.00,2026-12-05,Bank Transfer,NEFT-100201,First milestone received
+INV-2026-202,88500.00,2026-12-12,UPI,UPI-200302,Full payment received

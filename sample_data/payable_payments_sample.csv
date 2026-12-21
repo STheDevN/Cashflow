@@ -1,0 +1,3 @@
+description,bill_date,amount,payment_date,payment_method,reference,notes
+December Office Rent,2026-12-01,55000.00,2026-12-10,Bank Transfer,IMPS-900123,Paid in full
+Cloud Infrastructure,2026-12-05,18500.00,2026-12-14,Card,CARD-445511,Auto-debit settled

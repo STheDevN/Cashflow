@@ -1,0 +1,28 @@
+# Core UI & Visualization
+streamlit>=1.36.0
+plotly>=5.22.0
+pandas>=2.2.0
+# Stay below 25.0.0 to avoid Streamlit's 25.0.0 exclusion and pyarrow 26's NumPy 2.0 requirement
+pyarrow>=12.0.0,<25.0.0
+
+# Database & Migrations
+SQLAlchemy>=1.4.46,<3.0.0
+alembic>=1.12.0
+psycopg2-binary>=2.9.9
+
+# Validation & Config
+pydantic>=2.7.0
+email-validator>=2.0.0
+python-dotenv>=1.0.0
+
+# Security
+bcrypt>=4.1.0
+
+# Timezone support on Windows
+tzdata>=2024.1
+
+# Optional AI provider (app works without it using grounded deterministic fallback)
+google-generativeai>=0.8.0
+
+# Testing
+pytest>=8.0.0
