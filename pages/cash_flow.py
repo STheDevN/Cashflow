@@ -23,6 +23,7 @@ from src.utils.ui_helpers import (
     render_kpi_card,
     render_page_header,
     require_auth,
+    style_plotly_fig,
 )
 
 user_id, business_id, ctx = require_auth()
@@ -88,8 +89,8 @@ if fc.excluded_overdue_receivables > ZERO or fc.excluded_unscheduled_payables > 
     )
 
 st.write("")
-tab_fc, tab_assumptions, tab_ledger, tab_add = st.tabs(
-    ["📈 Projected Balance", "🔍 Forecast Assumptions", "📒 Actual Cash Ledger", "➕ Add Cash / Planned Entry"]
+tab_fc, tab_scenarios, tab_assumptions, tab_ledger, tab_add = st.tabs(
+    ["📈 Projected Balance", "🎯 Scenarios & What-If", "🔍 Forecast Assumptions", "📒 Actual Cash Ledger", "➕ Add Cash / Planned Entry"]
 )
 
 with tab_fc:
@@ -127,15 +128,8 @@ with tab_fc:
             line_color="#dc2626",
             annotation_text=f"Minimum threshold ({fmt_money(fc.minimum_cash_threshold, ctx)})",
         )
-    fig.update_layout(
-        barmode="relative",
-        height=370,
-        margin=dict(l=10, r=10, t=25, b=10),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        yaxis=dict(gridcolor="#e2e8f0"),
-    )
+    fig.update_layout(barmode="relative")
+    style_plotly_fig(fig, height=370)
     st.plotly_chart(fig, use_container_width=True)
 
     st.subheader(f"{horizon}-Day Projection Table (Reconciles with Chart)")
@@ -157,6 +151,71 @@ with tab_fc:
         use_container_width=True,
         hide_index=True,
     )
+
+with tab_scenarios:
+    st.subheader(f"{horizon}-Day Forecast Scenarios (Read-Only Simulation)")
+    st.caption(
+        "Compare three transparent outcomes — none of these sliders modify your real invoices, payables, or cash ledger."
+    )
+    with get_db_session() as db:
+        scenarios = ForecastService(db).generate_scenarios(
+            user_id, business_id, horizon_days=horizon, granularity=granularity, as_of=as_of
+        )
+
+    sc_opt = scenarios["optimistic"]
+    sc_base = scenarios["base"]
+    sc_cons = scenarios["conservative"]
+    adj_cnt = scenarios["adjusted_customer_count"]
+
+    s1, s2, s3 = st.columns(3)
+    with s1:
+        render_kpi_card("Optimistic (On-Time)", fmt_money(sc_opt.projected_closing_cash, ctx), "Collections arrive on due/expected date", "green", "↗")
+    with s2:
+        render_kpi_card("Base Case (History-Adj.)", fmt_money(sc_base.projected_closing_cash, ctx), f"{adj_cnt} customer(s) shifted by avg delay (2+ paid invs)", "blue", "◆")
+    with s3:
+        render_kpi_card("Conservative (+15d, 85%)", fmt_money(sc_cons.projected_closing_cash, ctx), "Delayed & partial collections; bills stay due", "red" if sc_cons.threshold_breach_dates else "amber", "⚠")
+
+    fig_sc = go.Figure()
+    fig_sc.add_trace(go.Scatter(name="Optimistic", x=[p.period_label for p in sc_opt.points], y=[float(p.closing_cash) for p in sc_opt.points], mode="lines", line=dict(color="#059669", width=2.2, dash="dot")))
+    fig_sc.add_trace(go.Scatter(name="Base Case (History-Adj.)", x=[p.period_label for p in sc_base.points], y=[float(p.closing_cash) for p in sc_base.points], mode="lines+markers", line=dict(color="#2563eb", width=2.8)))
+    fig_sc.add_trace(go.Scatter(name="Conservative", x=[p.period_label for p in sc_cons.points], y=[float(p.closing_cash) for p in sc_cons.points], mode="lines", line=dict(color="#dc2626", width=2.2, dash="dash")))
+    if sc_opt.minimum_cash_threshold > ZERO:
+        fig_sc.add_hline(y=float(sc_opt.minimum_cash_threshold), line_dash="dot", line_color="#64748b", annotation_text="Min threshold")
+    style_plotly_fig(fig_sc, height=320)
+    st.plotly_chart(fig_sc, use_container_width=True)
+
+    st.divider()
+    st.markdown("#### Interactive What-If Simulator")
+    w1, w2, w3, w4 = st.columns(4)
+    with w1:
+        wi_delay = st.slider("Collection delay (days)", min_value=0, max_value=60, value=0, step=5)
+    with w2:
+        wi_rate = st.slider("Collection rate (%)", min_value=50, max_value=100, value=100, step=5)
+    with w3:
+        wi_extra = st.number_input("Extra unexpected expense", min_value=0.0, value=0.0, step=1000.0, format="%.2f")
+    with w4:
+        wi_day = st.slider("Expense occurs on day", min_value=1, max_value=horizon, value=min(10, horizon))
+
+    with get_db_session() as db:
+        wi_fc = ForecastService(db).simulate_what_if(
+            user_id,
+            business_id,
+            horizon_days=horizon,
+            granularity=granularity,
+            collection_delay_days=wi_delay,
+            extra_expense_amount=Decimal(str(wi_extra)),
+            extra_expense_day=wi_day,
+            collection_rate_pct=wi_rate,
+            as_of=as_of,
+        )
+    diff = wi_fc.projected_closing_cash - sc_opt.projected_closing_cash
+    st.markdown(
+        f"**What-If closing cash ({horizon}d):** **{fmt_money(wi_fc.projected_closing_cash, ctx)}** "
+        f"(vs Optimistic baseline: `{fmt_money(diff, ctx)}`) · "
+        f"Lowest point: **{fmt_money(wi_fc.lowest_projected_cash, ctx)}** on {fmt_dt(wi_fc.lowest_projected_date)}"
+    )
+    if wi_fc.threshold_breach_dates:
+        st.error(f"Under this what-if scenario, cash drops below your minimum threshold starting **{fmt_dt(wi_fc.threshold_breach_dates[0])}**.")
 
 with tab_assumptions:
     st.subheader("Contributing Records & Explicit Assumptions")

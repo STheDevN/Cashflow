@@ -296,6 +296,236 @@ class ForecastService:
             excluded_unscheduled_payables=excluded_unscheduled,
         )
 
+    def simulate_what_if(
+        self,
+        user_id: str,
+        business_id: str,
+        *,
+        horizon_days: int = 30,
+        granularity: str = "week",
+        collection_delay_days: int = 0,
+        extra_expense_amount: Decimal = ZERO,
+        extra_expense_day: int = 10,
+        collection_rate_pct: int = 100,
+        customer_delay_overrides: dict[str, int] | None = None,
+        as_of: date | None = None,
+    ) -> ForecastSummary:
+        """Read-only what-if simulation without modifying any database records."""
+        assert_workspace_access(self.db, user_id, business_id)
+        biz = self.businesses.get_by_id(business_id)
+        if biz is None:
+            raise ValueError("Business workspace not found.")
+
+        ref_date = as_of or today_in_timezone(biz.timezone)
+        end_date = ref_date + timedelta(days=horizon_days)
+        threshold = to_decimal(biz.minimum_cash_threshold)
+        opening_cash = self.cashflow.get_cash_balance(user_id, business_id, as_of=ref_date)["current_cash"]
+        rate = Decimal(str(max(0, min(100, collection_rate_pct)))) / Decimal("100")
+
+        daily_inflows: dict[date, Decimal] = defaultdict(lambda: ZERO)
+        daily_outflows: dict[date, Decimal] = defaultdict(lambda: ZERO)
+        assumptions: list[ForecastAssumptionItem] = []
+
+        # Eligible invoices shifted by customer-specific delay or global delay slider
+        for inv in self.invoices.list(business_id):
+            if (inv.status or "").lower() != "issued":
+                continue
+            _, outstanding, _ = compute_invoice_amounts(inv)
+            if outstanding <= ZERO:
+                continue
+            base_dt = inv.expected_collection_date or inv.due_date
+            if base_dt < ref_date:
+                continue
+            delay = (
+                customer_delay_overrides.get(inv.customer_id, collection_delay_days)
+                if customer_delay_overrides is not None
+                else collection_delay_days
+            )
+            shifted_dt = base_dt + timedelta(days=max(0, delay))
+            adjusted_amt = to_decimal(outstanding * rate)
+            if ref_date <= shifted_dt <= end_date and adjusted_amt > ZERO:
+                daily_inflows[shifted_dt] = to_decimal(daily_inflows[shifted_dt] + adjusted_amt)
+                assumptions.append(
+                    ForecastAssumptionItem(
+                        entity_type="invoice",
+                        entity_id=inv.id,
+                        reference=inv.invoice_number,
+                        counterparty=inv.customer.name if inv.customer else "Customer",
+                        direction="inflow",
+                        amount=adjusted_amt,
+                        scheduled_date=shifted_dt,
+                        date_basis="scenario_adjusted" if (delay or collection_rate_pct != 100) else "due_date",
+                        included=True,
+                        note=f"Shifted +{delay}d, {collection_rate_pct}% collection assumption.",
+                    )
+                )
+
+        # Payables remain payable on schedule
+        for pay in self.payables.list(business_id):
+            if (pay.status or "").lower() == "cancelled":
+                continue
+            _, outstanding = compute_payable_amounts(pay)
+            if outstanding <= ZERO:
+                continue
+            sched_dt = pay.expected_payment_date or pay.due_date
+            if sched_dt is None or sched_dt < ref_date:
+                continue
+            if sched_dt <= end_date:
+                daily_outflows[sched_dt] = to_decimal(daily_outflows[sched_dt] + outstanding)
+                assumptions.append(
+                    ForecastAssumptionItem(
+                        entity_type="payable",
+                        entity_id=pay.id,
+                        reference=pay.description,
+                        counterparty=pay.supplier.name if pay.supplier else "Expense",
+                        direction="outflow",
+                        amount=outstanding,
+                        scheduled_date=sched_dt,
+                        date_basis="due_date",
+                        included=True,
+                        note="Scheduled obligation (remains payable on time).",
+                    )
+                )
+
+        # One-off planned cash entries
+        for planned in self.cash_repo.list_planned(business_id):
+            d = planned.transaction_date
+            if ref_date <= d <= end_date:
+                amt = to_decimal(planned.amount)
+                if planned.transaction_type == "inflow":
+                    daily_inflows[d] = to_decimal(daily_inflows[d] + amt)
+                elif planned.transaction_type == "outflow":
+                    daily_outflows[d] = to_decimal(daily_outflows[d] + amt)
+
+        # Optional simulated unexpected expense
+        extra = to_decimal(extra_expense_amount)
+        if extra > ZERO:
+            exp_dt = ref_date + timedelta(days=max(0, min(horizon_days, extra_expense_day)))
+            daily_outflows[exp_dt] = to_decimal(daily_outflows[exp_dt] + extra)
+            assumptions.append(
+                ForecastAssumptionItem(
+                    entity_type="planned_cash",
+                    entity_id="what_if_extra",
+                    reference="Simulated unexpected expense",
+                    counterparty="What-If",
+                    direction="outflow",
+                    amount=extra,
+                    scheduled_date=exp_dt,
+                    date_basis="scenario_adjusted",
+                    included=True,
+                    note="Hypothetical expense (not saved to database).",
+                )
+            )
+
+        running = opening_cash
+        lowest_cash = opening_cash
+        lowest_date = ref_date
+        breach_dates: list[date] = []
+        daily_rows: list[ForecastPoint] = []
+
+        cursor = ref_date
+        while cursor <= end_date:
+            infl = to_decimal(daily_inflows.get(cursor, ZERO))
+            outfl = to_decimal(daily_outflows.get(cursor, ZERO))
+            net = to_decimal(infl - outfl)
+            day_open = running
+            running = to_decimal(day_open + net)
+            below = threshold > ZERO and running < threshold
+            if below:
+                breach_dates.append(cursor)
+            if running < lowest_cash:
+                lowest_cash = running
+                lowest_date = cursor
+            daily_rows.append(
+                ForecastPoint(
+                    period_label=cursor.strftime("%d %b"),
+                    period_date=cursor,
+                    opening_cash=day_open,
+                    expected_inflows=infl,
+                    expected_outflows=outfl,
+                    net_movement=net,
+                    closing_cash=running,
+                    below_threshold=below,
+                )
+            )
+            cursor += timedelta(days=1)
+
+        if granularity == "week":
+            points = self._aggregate_points(daily_rows, "week", threshold)
+        elif granularity == "month":
+            points = self._aggregate_points(daily_rows, "month", threshold)
+        else:
+            points = daily_rows
+
+        total_in = to_decimal(sum((p.expected_inflows for p in daily_rows), ZERO))
+        total_out = to_decimal(sum((p.expected_outflows for p in daily_rows), ZERO))
+        return ForecastSummary(
+            horizon_days=horizon_days,
+            as_of=ref_date,
+            end_date=end_date,
+            granularity=granularity,
+            opening_cash=opening_cash,
+            total_expected_inflows=total_in,
+            total_expected_outflows=total_out,
+            net_movement=to_decimal(total_in - total_out),
+            projected_closing_cash=running,
+            lowest_projected_cash=lowest_cash,
+            lowest_projected_date=lowest_date,
+            minimum_cash_threshold=threshold,
+            threshold_breach_dates=breach_dates,
+            points=points,
+            assumptions=assumptions,
+        )
+
+    def generate_scenarios(
+        self,
+        user_id: str,
+        business_id: str,
+        *,
+        horizon_days: int = 30,
+        granularity: str = "week",
+        conservative_delay_days: int = 15,
+        as_of: date | None = None,
+    ) -> dict[str, ForecastSummary]:
+        """Generate Optimistic, Base Case (history-adjusted), and Conservative scenarios."""
+        from src.services.analytics_service import AnalyticsService
+
+        ref_date = as_of or today_in_timezone(
+            self.businesses.get_by_id(business_id).timezone if self.businesses.get_by_id(business_id) else "Asia/Kolkata"
+        )
+        delay_map = AnalyticsService(self.db).get_customer_delay_map(
+            user_id, business_id, min_paid_invoices=2, as_of=ref_date
+        )
+
+        optimistic = self.generate_forecast(
+            user_id, business_id, horizon_days=horizon_days, granularity=granularity, as_of=ref_date
+        )
+        base_case = self.simulate_what_if(
+            user_id,
+            business_id,
+            horizon_days=horizon_days,
+            granularity=granularity,
+            collection_delay_days=0,
+            collection_rate_pct=100,
+            customer_delay_overrides=delay_map,
+            as_of=ref_date,
+        )
+        conservative = self.simulate_what_if(
+            user_id,
+            business_id,
+            horizon_days=horizon_days,
+            granularity=granularity,
+            collection_delay_days=conservative_delay_days,
+            collection_rate_pct=85,
+            as_of=ref_date,
+        )
+        return {
+            "optimistic": optimistic,
+            "base": base_case,
+            "conservative": conservative,
+            "adjusted_customer_count": len(delay_map),
+        }
+
     @staticmethod
     def _aggregate_points(
         daily_rows: list[ForecastPoint],

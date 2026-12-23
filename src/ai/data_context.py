@@ -39,12 +39,18 @@ def build_workspace_context(
     pay_svc = PayablesService(db)
     fc_svc = ForecastService(db)
 
+    from src.services.analytics_service import AnalyticsService
+    from src.services.health_service import FinancialHealthService
+
     cash_bal = cash_svc.get_cash_balance(user_id, business_id, as_of=ref_date)
     month_summary = cash_svc.get_period_summary(user_id, business_id, month_start, ref_date)
     rec = rec_svc.get_summary(user_id, business_id, as_of=ref_date)
     pay = pay_svc.get_summary(user_id, business_id, window_days=biz.alert_window_days or 14, as_of=ref_date)
     fc30 = fc_svc.generate_forecast(user_id, business_id, horizon_days=30, granularity="week", as_of=ref_date)
     fc60 = fc_svc.generate_forecast(user_id, business_id, horizon_days=60, granularity="month", as_of=ref_date)
+    scenarios_30d = fc_svc.generate_scenarios(user_id, business_id, horizon_days=30, granularity="week", as_of=ref_date)
+    comp_30d = AnalyticsService(db).get_period_comparison(user_id, business_id, days=30, as_of=ref_date)
+    health = FinancialHealthService(db).build_report(user_id, business_id, as_of=ref_date)
 
     due_this_week = [
         {
@@ -185,6 +191,38 @@ def build_workspace_context(
             "end_date": format_date(fc60.end_date),
             "projected_closing_formatted": format_currency(fc60.projected_closing_cash, currency),
             "net_movement_formatted": format_currency(fc60.net_movement, currency),
+        },
+        "scenarios_30d": {
+            "optimistic_closing": format_currency(scenarios_30d["optimistic"].projected_closing_cash, currency),
+            "base_closing": format_currency(scenarios_30d["base"].projected_closing_cash, currency),
+            "conservative_closing": format_currency(scenarios_30d["conservative"].projected_closing_cash, currency),
+            "adjusted_customers": scenarios_30d["adjusted_customer_count"],
+        },
+        "comparison_30d": {
+            "current_inflows": format_currency(comp_30d["current_inflows"], currency),
+            "previous_inflows": format_currency(comp_30d["previous_inflows"], currency),
+            "current_outflows": format_currency(comp_30d["current_outflows"], currency),
+            "previous_outflows": format_currency(comp_30d["previous_outflows"], currency),
+            "current_invoiced": format_currency(comp_30d["current_invoiced"], currency),
+            "previous_invoiced": format_currency(comp_30d["previous_invoiced"], currency),
+            "category_spikes": [
+                {"category": s["category"], "increase_pct": str(s["increase_pct"]), "delta": format_currency(s["delta"], currency)}
+                for s in comp_30d["category_spikes"][:4]
+            ],
+        },
+        "financial_health": {
+            "score": health.score,
+            "label": health.score_label,
+            "top_insights": [
+                {
+                    "title": i.title,
+                    "severity": i.severity,
+                    "what_happened": i.what_happened,
+                    "next_action": i.next_action,
+                    "target_page": i.target_page,
+                }
+                for i in health.insights[:5]
+            ],
         },
         "ai_consent_external": bool(biz.ai_consent_external),
     }

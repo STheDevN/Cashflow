@@ -7,6 +7,7 @@ import streamlit as st
 
 from src.database.connection import get_db_session
 from src.schemas.party import PartyCreate, PartyUpdate
+from src.services.analytics_service import AnalyticsService
 from src.services.csv_import_service import CSVImportService
 from src.services.customer_service import CustomerService
 from src.services.invoice_service import InvoiceService
@@ -47,6 +48,10 @@ with tab_dir:
             search=search,
         )
         all_invs = InvoiceService(db).list_invoice_views(user_id, business_id, as_of=as_of)
+        cust_analytics_map = {
+            a.customer_id: a
+            for a in AnalyticsService(db).get_customer_analytics(user_id, business_id, include_archived=True, as_of=as_of)
+        }
 
     inv_by_cust: dict[str, list] = {}
     for inv in all_invs:
@@ -60,14 +65,18 @@ with tab_dir:
             cinvs = [i for i in inv_by_cust.get(c.id, []) if i.lifecycle_status != "cancelled"]
             outstanding = sum((i.outstanding_balance for i in cinvs if i.lifecycle_status == "issued"), ZERO)
             overdue = sum((i.outstanding_balance for i in cinvs if i.is_overdue), ZERO)
+            ca = cust_analytics_map.get(c.id)
+            avg_dtp = f"{ca.avg_days_to_pay}d" if ca and ca.avg_days_to_pay is not None else "—"
+            pattern = "Repeat late (2+)" if ca and ca.repeat_late_pattern else "Normal"
             rows.append(
                 {
                     "Name": c.name,
-                    "Email": c.email or "—",
-                    "Phone": c.phone or "—",
-                    "Invoices": len(cinvs),
+                    "Invoiced": fmt_money(ca.total_invoiced if ca else ZERO, ctx),
+                    "Collected": fmt_money(ca.total_collected if ca else ZERO, ctx),
                     "Outstanding": fmt_money(outstanding, ctx),
                     "Overdue": fmt_money(overdue, ctx),
+                    "Avg Days to Pay": avg_dtp,
+                    "Pattern": pattern,
                     "Status": "Archived" if c.archived_at else "Active",
                 }
             )

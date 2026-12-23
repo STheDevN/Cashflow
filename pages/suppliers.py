@@ -7,6 +7,7 @@ import streamlit as st
 
 from src.database.connection import get_db_session
 from src.schemas.party import PartyCreate, PartyUpdate
+from src.services.analytics_service import AnalyticsService
 from src.services.csv_import_service import CSVImportService
 from src.services.payables_service import PayablesService
 from src.services.supplier_service import SupplierService
@@ -47,6 +48,10 @@ with tab_dir:
             search=search,
         )
         all_pays = PayablesService(db).list_payable_views(user_id, business_id, as_of=as_of)
+        sup_analytics_map = {
+            a.supplier_id: a
+            for a in AnalyticsService(db).get_supplier_analytics(user_id, business_id, include_archived=True, as_of=as_of)
+        }
 
     pay_by_sup: dict[str, list] = {}
     for p in all_pays:
@@ -60,13 +65,16 @@ with tab_dir:
         for s in suppliers:
             spays = [p for p in pay_by_sup.get(s.id, []) if p.lifecycle_status != "cancelled"]
             outstanding = sum((p.outstanding_balance for p in spays), ZERO)
+            sa = sup_analytics_map.get(s.id)
+            trend_str = f"{sa.spend_change_pct:+.1f}%" if sa and sa.spend_change_pct is not None else "—"
             rows.append(
                 {
                     "Name": s.name,
-                    "Email": s.email or "—",
-                    "Phone": s.phone or "—",
-                    "Bills": len(spays),
+                    "Total Billed": fmt_money(sa.total_billed if sa else ZERO, ctx),
+                    "Total Paid": fmt_money(sa.total_paid if sa else ZERO, ctx),
                     "Outstanding": fmt_money(outstanding, ctx),
+                    "Last 30d Spend": fmt_money(sa.recent_30d_spend if sa else ZERO, ctx),
+                    "30d Trend": trend_str,
                     "Status": "Archived" if s.archived_at else "Active",
                 }
             )

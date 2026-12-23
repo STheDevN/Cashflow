@@ -11,7 +11,11 @@ from src.services.cashflow_service import CashFlowService
 from src.services.forecast_service import ForecastService
 from src.services.report_service import ReportService
 from src.services.alert_service import AlertService
+from src.services.analytics_service import AnalyticsService
+from src.services.attachment_service import AttachmentService
+from src.services.backup_service import BackupService
 from src.services.csv_import_service import CSVImportService
+from src.services.health_service import FinancialHealthService
 
 __all__ = [
     "AuthService",
@@ -25,5 +29,9 @@ __all__ = [
     "ForecastService",
     "ReportService",
     "AlertService",
+    "AnalyticsService",
+    "AttachmentService",
+    "BackupService",
     "CSVImportService",
+    "FinancialHealthService",
 ]

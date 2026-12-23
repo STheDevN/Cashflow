@@ -130,10 +130,44 @@ class AIAssistantService:
         rec = ctx["receivables"]
         pay = ctx["payables"]
         fc30 = ctx["forecast_30d"]
+        sc30 = ctx.get("scenarios_30d", {})
+        health = ctx.get("financial_health", {})
+        comp = ctx.get("comparison_30d", {})
         refs: list[dict[str, str]] = []
         suggestions: list[str] = []
 
-        if "overdue" in q:
+        wants_overdue = "overdue" in q
+        wants_due_week = any(k in q for k in ("due this week", "payments are due", "upcoming payment", "pay this week"))
+        wants_top_cust = any(k in q for k in ("largest", "top customer", "which customer", "concentration"))
+        wants_owe = any(k in q for k in ("owe", "receivable"))
+        wants_forecast = any(k in q for k in ("decreasing", "dropping", "why is my projected", "forecast", "future", "next 30", "scenario", "optimistic", "conservative"))
+        wants_review = any(k in q for k in ("review", "attention", "end of the month", "action", "priority", "health", "risk"))
+        wants_summary = any(k in q for k in ("summar", "cash flow", "this month", "overview", "compare", "last month", "spending", "expense"))
+
+        # Handle combined questions (e.g., overdue AND due this week) cleanly without dropping either!
+        if wants_overdue and wants_due_week:
+            lines = [f"**Combined status (recorded facts as of {ctx['as_of']}):**"]
+            od_items = rec["overdue_invoices"]
+            if od_items:
+                lines.append(f"\n**Overdue Invoices ({rec['overdue_count']} · {rec['overdue_formatted']}):**")
+                for inv in od_items:
+                    lines.append(f"- **{inv['invoice_number']}** — {inv['customer']}: **{inv['outstanding_formatted']}** (due {inv['due_date']}, {inv['overdue_days']}d overdue)")
+                    refs.append({"label": f"{inv['invoice_number']} — {inv['customer']}", "page": "invoices"})
+            else:
+                lines.append("\n- No overdue customer invoices.")
+
+            week_items = pay["due_this_week"]
+            if week_items:
+                lines.append(f"\n**Payments Due Within 7 Days ({len(week_items)}):**")
+                for p in week_items:
+                    lines.append(f"- **{p['description']}** ({p['supplier']}): **{p['outstanding_formatted']}** — due {p['due_date']} ({p['status']})")
+                    refs.append({"label": f"{p['description']} ({p['due_date']})", "page": "payables"})
+            else:
+                lines.append(f"\n- No unpaid payables due within the next 7 days.")
+            suggestions.append("Prioritize overdue collections before upcoming outflow dates.")
+            answer = "\n".join(lines)
+
+        elif wants_overdue:
             items = rec["overdue_invoices"]
             if not items:
                 lines = [
@@ -154,7 +188,7 @@ class AIAssistantService:
                 suggestions.append("Update the expected collection date on invoices if a customer confirmed a new payment date.")
             answer = "\n".join(lines)
 
-        elif any(k in q for k in ("due this week", "payments are due", "upcoming payment", "pay this week")):
+        elif wants_due_week:
             items = pay["due_this_week"]
             overdue_pay = pay["overdue_payables"]
             lines = [f"**Recorded fact (as of {ctx['as_of']}):**"]
@@ -178,7 +212,7 @@ class AIAssistantService:
                 suggestions.append("Confirm cash availability before each upcoming due date.")
             answer = "\n".join(lines)
 
-        elif any(k in q for k in ("largest", "top customer", "which customer")):
+        elif wants_top_cust:
             tops = rec["top_customers"]
             if not tops:
                 answer = f"**Recorded fact (as of {ctx['as_of']}):** No customers currently have open receivable balances."
@@ -192,10 +226,12 @@ class AIAssistantService:
                         f"{idx}. **{c['customer_name']}** — **{c['outstanding_formatted']}** "
                         f"across {c['invoice_count']} invoice(s) (overdue: {c['overdue_formatted']})"
                     )
+                refs.append({"label": "Open Customer Analytics", "page": "customers"})
+                refs.append({"label": "Open Invoices & Receivables", "page": "invoices"})
                 suggestions.append("Check concentration risk if one customer holds a large share of receivables.")
                 answer = "\n".join(lines)
 
-        elif any(k in q for k in ("owe", "receivable")):
+        elif wants_owe:
             lines = [
                 f"**Recorded fact (as of {ctx['as_of']}):** Customers currently owe you **{rec['total_formatted']}** "
                 f"across **{rec['active_count']} active invoice(s)**.",
@@ -209,17 +245,23 @@ class AIAssistantService:
             refs.append({"label": "Open Invoices & Receivables", "page": "invoices"})
             answer = "\n".join(lines)
 
-        elif any(k in q for k in ("decreasing", "dropping", "why is my projected", "forecast", "future", "next 30")):
+        elif wants_forecast:
             net_val = Decimal(fc30["net_movement_raw"])
             trend = "decreasing" if net_val < ZERO else ("increasing" if net_val > ZERO else "flat")
             lines = [
-                f"**Estimate (30-day forecast to {fc30['end_date']}):** Your projected cash is **{trend}** "
+                f"**Estimate (30-day forecast to {fc30['end_date']}):** Your baseline projected cash is **{trend}** "
                 f"by **{fc30['net_movement_formatted']}**, moving from **{cash['current_cash_formatted']}** "
                 f"to **{fc30['projected_closing_formatted']}**.",
                 f"- Expected inflows: **{fc30['expected_inflows_formatted']}**",
                 f"- Expected outflows: **{fc30['expected_outflows_formatted']}**",
                 f"- Lowest projected balance: **{fc30['lowest_cash_formatted']}** on {fc30['lowest_cash_date']}.",
             ]
+            if sc30:
+                lines.append(
+                    f"- **30-day scenarios:** Optimistic **{sc30['optimistic_closing']}** · "
+                    f"Base Case **{sc30['base_closing']}** ({sc30['adjusted_customers']} customer(s) history-adjusted) · "
+                    f"Conservative **{sc30['conservative_closing']}**"
+                )
             if fc30["top_outflows"]:
                 lines.append("- Key scheduled outflows: " + "; ".join(f"{o['ref']} ({o['amount']}, {o['date']})" for o in fc30["top_outflows"][:3]))
             if fc30["top_inflows"]:
@@ -234,50 +276,73 @@ class AIAssistantService:
                     f"- **Warning:** Projected cash dips below your minimum threshold "
                     f"({cash['minimum_threshold_formatted']}) starting **{fc30['threshold_breaches'][0]}**."
                 )
-                suggestions.append("Inspect the Cash Flow Assumptions table to review payment timing or follow up on overdue receivables.")
-            refs.append({"label": "Open Cash Flow Forecast", "page": "cash_flow"})
+                suggestions.append("Run What-If scenarios in Cash Flow to test collection delays or unexpected expenses.")
+            refs.append({"label": "Open Cash Flow Scenarios", "page": "cash_flow"})
             answer = "\n".join(lines)
 
-        elif any(k in q for k in ("review", "attention", "end of the month", "action", "priority")):
+        elif wants_review:
             lines = [
-                f"**Review checklist for {ctx['business_name']} (as of {ctx['as_of']}):**",
-                f"1. **Cash position (fact):** Current cash is **{cash['current_cash_formatted']}**; "
-                f"30-day estimate is **{fc30['projected_closing_formatted']}**.",
-                f"2. **Overdue receivables (fact):** **{rec['overdue_formatted']}** across {rec['overdue_count']} invoice(s).",
-                f"3. **Overdue & upcoming payables (fact):** **{pay['overdue_formatted']}** overdue; "
-                f"**{pay['upcoming_formatted']}** due within {pay['window_days']} days.",
+                f"**Review checklist & Financial Health for {ctx['business_name']} (as of {ctx['as_of']}):**",
             ]
-            if fc30["threshold_breaches"]:
-                lines.append(
-                    f"4. **Minimum cash threshold (estimate):** Forecast drops below {cash['minimum_threshold_formatted']} "
-                    f"on **{fc30['threshold_breaches'][0]}**."
-                )
-            if pay["by_category"]:
-                top_cat, top_amt = next(iter(pay["by_category"].items()))
-                lines.append(f"5. **Largest expense category (fact):** {top_cat} ({top_amt}).")
+            if health:
+                lines.append(f"- **Health Score:** **{health['score']}/100 ({health['label']})**")
+            lines.append(
+                f"1. **Cash position (fact):** Current cash **{cash['current_cash_formatted']}**; "
+                f"30-day estimate **{fc30['projected_closing_formatted']}**."
+            )
+            lines.append(
+                f"2. **Overdue receivables (fact):** **{rec['overdue_formatted']}** across {rec['overdue_count']} invoice(s)."
+            )
+            lines.append(
+                f"3. **Overdue & upcoming payables (fact):** **{pay['overdue_formatted']}** overdue; "
+                f"**{pay['upcoming_formatted']}** due within {pay['window_days']} days."
+            )
+            for idx, ins in enumerate(health.get("top_insights", [])[:3], start=4):
+                lines.append(f"{idx}. **{ins['title']}** — {ins['next_action']}")
+                refs.append({"label": f"Review: {ins['title'][:34]}", "page": ins["target_page"]})
+            if not refs:
+                refs.append({"label": "Open Financial Health", "page": "financial_health"})
             suggestions.append("Prioritize overdue receivables and confirm due dates for upcoming obligations.")
-            suggestions.append("Verify unscheduled payables without due dates so forecasts remain complete.")
-            refs = self._extract_references(question, ctx)
             answer = "\n".join(lines)
 
-        else:
-            # Default: concise executive cash-flow summary grounded in workspace facts + estimates
+        elif wants_summary:
             lines = [
                 f"**Cash-flow summary for {ctx['business_name']}** ({ctx['reporting_period']}):",
                 f"- **Current cash (fact):** **{cash['current_cash_formatted']}** "
                 f"(opening {cash['opening_cash_formatted']} effective {cash['opening_cash_date']})",
                 f"- **This month's recorded movement (fact):** Inflows **{cash['month_inflows_formatted']}**, "
                 f"Outflows **{cash['month_outflows_formatted']}**, Net **{cash['month_net_formatted']}**",
-                f"- **Outstanding receivables (fact):** **{rec['total_formatted']}** "
-                f"({rec['overdue_formatted']} overdue across {rec['overdue_count']} invoice(s))",
-                f"- **Outstanding payables (fact):** **{pay['total_formatted']}** "
-                f"({pay['overdue_formatted']} overdue; {pay['upcoming_formatted']} due in next {pay['window_days']} days)",
-                f"- **30-day projected closing cash (estimate):** **{fc30['projected_closing_formatted']}** "
-                f"(lowest: {fc30['lowest_cash_formatted']} on {fc30['lowest_cash_date']})",
-                f"- **60-day projected closing cash (estimate):** **{ctx['forecast_60d']['projected_closing_formatted']}**",
             ]
-            suggestions.append("Ask: 'Which invoices are overdue?' or 'What payments are due this week?' or 'Why is my projected cash balance decreasing?'")
+            if comp:
+                lines.append(
+                    f"- **Last 30d vs prior 30d:** Inflows {comp['previous_inflows']} → **{comp['current_inflows']}** · "
+                    f"Outflows {comp['previous_outflows']} → **{comp['current_outflows']}** · "
+                    f"Invoiced {comp['previous_invoiced']} → **{comp['current_invoiced']}**"
+                )
+                if comp.get("category_spikes"):
+                    sp = comp["category_spikes"][0]
+                    lines.append(f"- **Top expense spike:** {sp['category']} (+{sp['increase_pct']}%, +{sp['delta']})")
+            lines.append(
+                f"- **30-day projected closing cash (estimate):** **{fc30['projected_closing_formatted']}** "
+                f"(lowest: {fc30['lowest_cash_formatted']} on {fc30['lowest_cash_date']})"
+            )
+            if health:
+                lines.append(f"- **Financial Health:** **{health['score']}/100 ({health['label']})**")
+            refs.append({"label": "Open Financial Health", "page": "financial_health"})
+            refs.append({"label": "Open Reports & Exports", "page": "reports"})
             answer = "\n".join(lines)
+
+        else:
+            # Honest fallback when the question is outside available workspace data
+            answer = (
+                f"I don't have enough specific data in CashFlow IQ to answer *\"{question.strip()}\"* directly. "
+                "I can explain your **cash balance**, **overdue invoices**, **upcoming payments**, "
+                "**top customers**, **30/60-day forecast scenarios**, **spending spikes**, or **financial health score**.\n\n"
+                f"As a quick snapshot (as of {ctx['as_of']}): Current cash is **{cash['current_cash_formatted']}**, "
+                f"open receivables are **{rec['total_formatted']}**, and open payables are **{pay['total_formatted']}**."
+            )
+            suggestions.append("Try: 'Which invoices are overdue and what is due this week?' or 'What should I review before the end of the month?'")
+            refs.append({"label": "Open Financial Health", "page": "financial_health"})
 
         return AIResponse(
             answer=answer,

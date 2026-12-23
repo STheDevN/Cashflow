@@ -113,3 +113,51 @@ def test_currency_change_blocked_when_financial_records_exist(db, workspace):
     )
     with pytest.raises(ValueError, match="Base currency cannot be changed"):
         auth.update_workspace(uid, bid, BusinessUpdate(base_currency="EUR"))
+
+
+def test_persistent_session_token_password_reset_and_whitespace_strip(db):
+    from pathlib import Path
+    from src.config.settings import PROJECT_ROOT, _resolve_database_url
+    from src.schemas.auth import PasswordResetConfirm
+
+    # Relative SQLite path resolves deterministically to PROJECT_ROOT
+    resolved = _resolve_database_url("sqlite:///cashflow_iq.db")
+    assert resolved == f"sqlite:///{(PROJECT_ROOT / 'cashflow_iq.db').resolve().as_posix()}"
+
+    auth = AuthService(db)
+    # Leading/trailing spaces accidentally pasted during register/login are stripped consistently
+    user = auth.register_user(
+        UserRegister(name="Bob", email="  BOB@Example.com  ", password="  MySecretPass99  ")
+    )
+    authed = auth.authenticate_user(UserLogin(email="bob@example.com", password="MySecretPass99"))
+    assert authed.id == user.id
+
+    # Persistent signed session token validates until explicitly revoked
+    tok = auth.create_session_token(user.id)
+    assert auth.validate_session_token(tok).id == user.id
+    assert auth.validate_session_token(tok + "tampered") is None
+
+    auth.revoke_session_token(tok)
+    assert auth.validate_session_token(tok) is None
+
+    # Create a new active session, then reset password -> old session is revoked automatically
+    tok2 = auth.create_session_token(user.id)
+    assert auth.validate_session_token(tok2).id == user.id
+
+    reset_info = auth.request_password_reset("bob@example.com")
+    assert reset_info["delivery"] == "local_dev"
+    code = reset_info["dev_code"]
+    assert code and len(code) == 6
+
+    auth.reset_password(
+        PasswordResetConfirm(email="bob@example.com", reset_code=code, new_password="BrandNewPassword1")
+    )
+    # Token is single-use and old session is revoked
+    assert auth.validate_session_token(tok2) is None
+    with pytest.raises(ValueError, match="Invalid or expired"):
+        auth.reset_password(
+            PasswordResetConfirm(email="bob@example.com", reset_code=code, new_password="AnotherPassword1")
+        )
+    with pytest.raises(ValueError, match="Invalid email or password"):
+        auth.authenticate_user(UserLogin(email="bob@example.com", password="MySecretPass99"))
+    assert auth.authenticate_user(UserLogin(email="bob@example.com", password="BrandNewPassword1")).id == user.id

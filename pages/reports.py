@@ -16,6 +16,7 @@ from src.utils.ui_helpers import (
     render_kpi_card,
     render_page_header,
     require_auth,
+    style_plotly_fig,
 )
 
 user_id, business_id, ctx = require_auth()
@@ -174,8 +175,15 @@ with tab_pay:
         cdf = pd.DataFrame(
             [{"Category": k, "Amount": float(v), "Formatted": fmt_money(v, ctx)} for k, v in pay["by_category"].items()]
         )
-        fig = px.pie(cdf, names="Category", values="Amount", hole=0.45)
-        fig.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10))
+        fig = px.pie(
+            cdf,
+            names="Category",
+            values="Amount",
+            hole=0.5,
+            color_discrete_sequence=["#2563eb", "#059669", "#d97706", "#7c3aed", "#0891b2", "#dc2626", "#475569"],
+        )
+        style_plotly_fig(fig, height=300, legend_top=False)
+        fig.update_layout(hovermode="closest")
         st.plotly_chart(fig, use_container_width=True)
 
     pay_headers = ["Description", "Supplier", "Category", "Bill Date", "Due Date", "Amount", "Paid", "Outstanding", "Status"]
@@ -200,6 +208,7 @@ with tab_pay:
                         "Bill Date": fmt_dt(v.bill_date),
                         "Due Date": fmt_dt(v.due_date),
                         "Amount": fmt_money(v.amount, ctx),
+                        "Paid": fmt_money(v.amount_paid, ctx),
                         "Balance": fmt_money(v.outstanding_balance, ctx),
                         "Status": v.display_status,
                     }

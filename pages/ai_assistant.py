@@ -15,8 +15,8 @@ user_id, business_id, ctx = require_auth()
 settings = get_settings()
 
 render_page_header(
-    "AI Assistant",
-    "Ask plain-language questions grounded strictly in your workspace's calculated financial data.",
+    "AI Copilot",
+    "Ask plain-language questions grounded strictly in your workspace's calculated financial data, health insights, and scenarios.",
 )
 
 # Clear mode & privacy disclosure

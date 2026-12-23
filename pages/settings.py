@@ -20,11 +20,8 @@ from src.database.repositories import AuditLogRepository, assert_workspace_acces
 from src.schemas.business import BusinessUpdate
 from src.services.alert_service import AlertService
 from src.services.auth_service import AuthService
-from src.services.cashflow_service import CashFlowService
-from src.services.customer_service import CustomerService
-from src.services.invoice_service import InvoiceService
+from src.services.backup_service import BackupService
 from src.services.payables_service import PayablesService
-from src.services.supplier_service import SupplierService
 from src.utils.ui_helpers import flash_message, fmt_dt, render_page_header, require_auth
 
 user_id, business_id, ctx = require_auth()
@@ -182,67 +179,38 @@ with tab_privacy:
     )
 
     st.divider()
-    st.subheader("Export Full Workspace Data (JSON)")
-    if st.button("Prepare Full Workspace Export"):
+    st.subheader("Full Workspace Backup & Restore (v2.0)")
+    st.caption(
+        "Exports every table: workspace settings, categories, customers, suppliers, invoices, "
+        "invoice payments, payables, payable payments, cash ledger (including planned items), alerts, "
+        "attachment metadata, import history, and audit logs."
+    )
+    if st.button("Prepare Complete JSON Backup"):
         with get_db_session() as db:
-            export_obj = {
-                "business": {
-                    "id": ctx["id"],
-                    "name": ctx["name"],
-                    "currency": ctx["base_currency"],
-                    "timezone": ctx["timezone"],
-                },
-                "customers": [
-                    {"id": c.id, "name": c.name, "email": c.email, "phone": c.phone}
-                    for c in CustomerService(db).list_customers(user_id, business_id, include_archived=True)
-                ],
-                "suppliers": [
-                    {"id": s.id, "name": s.name, "email": s.email, "phone": s.phone}
-                    for s in SupplierService(db).list_suppliers(user_id, business_id, include_archived=True)
-                ],
-                "invoices": [
-                    {
-                        "invoice_number": v.invoice_number,
-                        "customer": v.customer_name,
-                        "issue_date": str(v.issue_date),
-                        "due_date": str(v.due_date),
-                        "total_amount": str(v.total_amount),
-                        "amount_paid": str(v.amount_paid),
-                        "outstanding_balance": str(v.outstanding_balance),
-                        "status": v.display_status,
-                    }
-                    for v in InvoiceService(db).list_invoice_views(user_id, business_id, as_of=ctx["as_of"])
-                ],
-                "payables": [
-                    {
-                        "description": v.description,
-                        "supplier": v.supplier_name,
-                        "category": v.category_name,
-                        "amount": str(v.amount),
-                        "outstanding_balance": str(v.outstanding_balance),
-                        "due_date": str(v.due_date) if v.due_date else None,
-                        "status": v.display_status,
-                    }
-                    for v in PayablesService(db).list_payable_views(user_id, business_id, as_of=ctx["as_of"])
-                ],
-                "cash_transactions": [
-                    {
-                        "date": str(t.transaction_date),
-                        "type": t.transaction_type,
-                        "source": t.source_type,
-                        "amount": str(t.amount),
-                        "description": t.description,
-                        "is_reversed": t.is_reversed,
-                    }
-                    for t in CashFlowService(db).list_transactions(user_id, business_id, include_reversed=True)
-                ],
-            }
+            st.session_state["_cfiq_backup_json"] = BackupService(db).export_workspace_bytes(user_id, business_id)
+            st.session_state["_cfiq_backup_name"] = f"cashflow_iq_backup_v2_{ctx['as_of']}.json"
+
+    if st.session_state.get("_cfiq_backup_json"):
         st.download_button(
-            "Download Full JSON Backup",
-            data=json.dumps(export_obj, indent=2).encode("utf-8"),
-            file_name=f"cashflow_iq_backup_{ctx['as_of']}.json",
+            "Download Full JSON Backup (v2.0)",
+            data=st.session_state["_cfiq_backup_json"],
+            file_name=st.session_state.get("_cfiq_backup_name", "cashflow_iq_backup_v2.json"),
             mime="application/json",
+            key="download_backup_json",
         )
+
+    with st.expander("Restore from a Backup v2.0 JSON file (empty workspace only)"):
+        restore_file = st.file_uploader("Upload backup JSON", type=["json"], key="restore_backup_upload")
+        if restore_file is not None:
+            if st.button("Validate & Restore Backup", type="primary", key="btn_restore_backup"):
+                try:
+                    payload = json.loads(restore_file.getvalue().decode("utf-8"))
+                    with get_db_session() as db:
+                        counts = BackupService(db).restore_into_workspace(user_id, business_id, payload)
+                    flash_message("success", f"Backup restored successfully: {counts}")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
 
     st.divider()
     st.subheader("Danger Zone — Delete Workspace")
@@ -252,7 +220,7 @@ with tab_privacy:
         if confirm_name.strip() == ctx["name"].strip():
             with get_db_session() as db:
                 AuthService(db).delete_workspace(user_id, business_id)
-            for key in ["business_id", "business_name", "ai_messages"]:
+            for key in ["business_id", "business_name", "ai_messages", "_cfiq_backup_json", "_cfiq_backup_name"]:
                 st.session_state.pop(key, None)
             flash_message("success", "Workspace deleted.")
             st.rerun()

@@ -9,10 +9,13 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from src.ai.document_extractor import extract_document_fields
 from src.config.settings import PAYMENT_METHODS
 from src.database.connection import get_db_session
+from src.database.repositories import CustomerRepository
 from src.schemas.invoice import InvoiceCreate, InvoiceUpdate, PaymentCreate
 from src.schemas.party import PartyCreate
+from src.services.attachment_service import ALLOWED_EXTENSIONS, AttachmentService
 from src.services.csv_import_service import CSVImportService
 from src.services.customer_service import CustomerService
 from src.services.invoice_service import InvoiceService
@@ -23,11 +26,13 @@ from src.utils.ui_helpers import (
     flash_message,
     fmt_dt,
     fmt_money,
+    render_attachments_panel,
     render_empty_state,
     render_kpi_card,
     render_page_header,
     require_auth,
     status_badge_html,
+    style_plotly_fig,
     unique_option_labels,
 )
 
@@ -56,8 +61,8 @@ with c4:
 
 st.write("")
 
-tab_list, tab_create, tab_aging, tab_import = st.tabs(
-    ["📋 Invoices List & Payments", "➕ Create Invoice", "📊 Receivables Aging", "📥 CSV Import"]
+tab_list, tab_create, tab_upload_doc, tab_aging, tab_import = st.tabs(
+    ["📋 Invoices List & Payments", "➕ Create Invoice", "📄 Upload Invoice (PDF/Image)", "📊 Receivables Aging", "📥 CSV Import"]
 )
 
 with tab_list:
@@ -174,6 +179,14 @@ with tab_list:
             else:
                 st.caption("No payments recorded yet.")
 
+            st.write("")
+            render_attachments_panel(
+                user_id,
+                business_id,
+                entity_type="invoice",
+                entity_id=inv_view.id,
+            )
+
         with d2:
             if inv_view.lifecycle_status != "cancelled":
                 st.markdown("##### Record Payment")
@@ -228,26 +241,40 @@ with tab_list:
                         e_sub = st.number_input("Subtotal", value=float(inv_view.subtotal), min_value=0.01, format="%.2f")
                         e_tax = st.number_input("Tax amount (informational)", value=float(inv_view.tax_amount), min_value=0.0, format="%.2f")
                         e_notes = st.text_area("Notes", value=inv_view.notes or "")
+                        confirm_credit = st.checkbox(
+                            "Confirm unapplied credit if the new total is below already-paid amount",
+                            value=False,
+                            key=f"confirm_credit_{inv_view.id}",
+                        )
                         if st.form_submit_button("Save Changes", use_container_width=True):
-                            try:
-                                with get_db_session() as db:
-                                    InvoiceService(db).update_invoice(
-                                        user_id,
-                                        business_id,
-                                        inv_view.id,
-                                        InvoiceUpdate(
-                                            invoice_number=e_num,
-                                            due_date=e_due,
-                                            expected_collection_date=e_exp if use_exp else None,
-                                            subtotal=Decimal(str(e_sub)),
-                                            tax_amount=Decimal(str(e_tax)),
-                                            notes=e_notes or None,
-                                        ),
-                                    )
-                                flash_message("success", "Invoice updated.")
-                                st.rerun()
-                            except Exception as exc:
-                                st.error(str(exc))
+                            new_total = Decimal(str(e_sub)) + Decimal(str(e_tax))
+                            if new_total < inv_view.amount_paid and not confirm_credit:
+                                excess = inv_view.amount_paid - new_total
+                                st.error(
+                                    f"New total ({fmt_money(new_total, ctx)}) is below already-paid amount "
+                                    f"({fmt_money(inv_view.amount_paid, ctx)}), which will create "
+                                    f"{fmt_money(excess, ctx)} of unapplied credit. Check the confirmation box above to proceed."
+                                )
+                            else:
+                                try:
+                                    with get_db_session() as db:
+                                        InvoiceService(db).update_invoice(
+                                            user_id,
+                                            business_id,
+                                            inv_view.id,
+                                            InvoiceUpdate(
+                                                invoice_number=e_num,
+                                                due_date=e_due,
+                                                expected_collection_date=e_exp if use_exp else None,
+                                                subtotal=Decimal(str(e_sub)),
+                                                tax_amount=Decimal(str(e_tax)),
+                                                notes=e_notes or None,
+                                            ),
+                                        )
+                                    flash_message("success", "Invoice updated.")
+                                    st.rerun()
+                                except Exception as exc:
+                                    st.error(str(exc))
 
                 if inv_view.amount_paid == ZERO:
                     if st.button("Void / Cancel Invoice", type="secondary", use_container_width=True):
@@ -324,6 +351,105 @@ with tab_create:
                 except Exception as exc:
                     st.error(str(exc))
 
+with tab_upload_doc:
+    st.subheader("Upload Invoice Document (PDF / Image)")
+    st.caption(
+        "Upload a real invoice PDF or photo (PNG, JPG, WEBP). "
+        "We'll extract fields for your review when possible — nothing is saved until you confirm."
+    )
+    doc_file = st.file_uploader(
+        "Choose an invoice PDF or image",
+        type=["pdf", "png", "jpg", "jpeg", "webp"],
+        key="inv_doc_upload",
+    )
+    if doc_file is not None:
+        doc_bytes = doc_file.getvalue()
+        ext = "." + doc_file.name.rsplit(".", 1)[-1].lower() if "." in doc_file.name else ""
+        doc_mime = ALLOWED_EXTENSIONS.get(ext, doc_file.type or "application/octet-stream")
+        doc_sig = f"{doc_file.name}:{len(doc_bytes)}"
+
+        if doc_mime.startswith("image/"):
+            with st.expander("Preview uploaded image", expanded=True):
+                st.image(doc_bytes, width=420)
+
+        col_ex1, col_ex2 = st.columns([1.4, 2.6])
+        with col_ex1:
+            if st.button("✨ Extract Fields (Review First)", type="primary", key="inv_extract_btn", use_container_width=True):
+                with st.spinner("Reading document..."):
+                    extracted = extract_document_fields(
+                        doc_bytes,
+                        doc_file.name,
+                        doc_mime,
+                        doc_kind="invoice",
+                        allow_external_ai=ctx["ai_consent_external"],
+                    )
+                st.session_state["_inv_doc_extracted"] = {"sig": doc_sig, "data": extracted}
+        with col_ex2:
+            if not ctx["ai_consent_external"]:
+                st.caption("Tip: Enable AI consent in **Settings → Privacy & Data** to auto-extract fields using Groq/Gemini.")
+
+        state_ex = st.session_state.get("_inv_doc_extracted")
+        extracted = state_ex["data"] if (state_ex and state_ex.get("sig") == doc_sig) else None
+        if extracted:
+            st.caption(f"Extraction engine: `{extracted.extractor_used}`")
+            for w in extracted.warnings:
+                st.warning(w)
+
+        st.markdown("##### Review & Confirm Before Saving")
+        with st.form("inv_doc_review_form"):
+            c1, c2 = st.columns(2)
+            with c1:
+                r_num = st.text_input("Invoice number *", value=(extracted.invoice_number if extracted and extracted.invoice_number else ""))
+                r_cust = st.text_input("Customer name *", value=(extracted.counterparty_name if extracted and extracted.counterparty_name else ""))
+                r_issue = st.date_input("Issue date *", value=(extracted.issue_date if extracted and extracted.issue_date else as_of))
+                r_due = st.date_input("Due date *", value=(extracted.due_date if extracted and extracted.due_date else as_of + timedelta(days=30)))
+            with c2:
+                r_sub = st.number_input("Subtotal *", min_value=0.0, value=float(extracted.subtotal) if extracted and extracted.subtotal is not None else 0.0, step=100.0, format="%.2f")
+                r_tax = st.number_input("Tax amount (informational)", min_value=0.0, value=float(extracted.tax_amount) if extracted and extracted.tax_amount is not None else 0.0, step=50.0, format="%.2f")
+                r_status = st.selectbox("Status", ["issued", "draft"])
+                r_desc = st.text_input("Description (optional)", value=(extracted.description if extracted and extracted.description else ""))
+            r_notes = st.text_area("Notes (optional)", value=(extracted.notes if extracted and extracted.notes else ""))
+
+            if st.form_submit_button("Confirm, Save Invoice & Attach Document", type="primary", use_container_width=True):
+                try:
+                    if not r_cust.strip():
+                        raise ValueError("Customer name is required.")
+                    with get_db_session() as db:
+                        cust_repo = CustomerRepository(db)
+                        customer = cust_repo.get_by_name(business_id, r_cust.strip())
+                        if customer is None:
+                            customer = CustomerService(db).create_customer(
+                                user_id, business_id, PartyCreate(name=r_cust.strip())
+                            )
+                        inv = InvoiceService(db).create_invoice(
+                            user_id,
+                            business_id,
+                            InvoiceCreate(
+                                customer_id=customer.id,
+                                invoice_number=r_num,
+                                issue_date=r_issue,
+                                due_date=r_due,
+                                subtotal=Decimal(str(r_sub)),
+                                tax_amount=Decimal(str(r_tax)),
+                                status=r_status,
+                                description=r_desc or None,
+                                notes=r_notes or None,
+                            ),
+                        )
+                        AttachmentService(db).save_attachment(
+                            user_id,
+                            business_id,
+                            entity_type="invoice",
+                            entity_id=inv.id,
+                            file_name=doc_file.name,
+                            file_bytes=doc_bytes,
+                        )
+                    st.session_state.pop("_inv_doc_extracted", None)
+                    flash_message("success", f"Saved invoice '{r_num}' with attached document '{doc_file.name}'!")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+
 with tab_aging:
     st.subheader("Receivables Aging Breakdown")
     buckets = rec_summary["aging_buckets"]
@@ -348,7 +474,8 @@ with tab_aging:
                 "90+ days": "#991b1b",
             },
         )
-        fig.update_layout(showlegend=False, height=300, margin=dict(l=10, r=10, t=20, b=10))
+        style_plotly_fig(fig, height=310, legend_top=False)
+        fig.update_layout(showlegend=False)
         st.plotly_chart(fig, use_container_width=True)
         st.dataframe(bdf[["Aging Bucket", "Invoices", "Formatted"]], use_container_width=True, hide_index=True)
     else:

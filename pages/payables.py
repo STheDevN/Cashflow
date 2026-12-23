@@ -9,12 +9,16 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from src.ai.document_extractor import extract_document_fields
 from src.config.settings import PAYMENT_METHODS
 from src.database.connection import get_db_session
+from src.database.repositories import SupplierRepository
 from src.schemas.invoice import PaymentCreate
+from src.schemas.party import PartyCreate
 from src.schemas.payable import PayableCreate, PayableUpdate
+from src.services.attachment_service import ALLOWED_EXTENSIONS, AttachmentService
 from src.services.csv_import_service import CSVImportService
-from src.services.payables_service import PayablesService
+from src.services.payables_service import PayablesService, build_payable_view
 from src.services.payment_service import PaymentService
 from src.services.supplier_service import SupplierService
 from src.utils.money import ZERO
@@ -22,11 +26,13 @@ from src.utils.ui_helpers import (
     flash_message,
     fmt_dt,
     fmt_money,
+    render_attachments_panel,
     render_empty_state,
     render_kpi_card,
     render_page_header,
     require_auth,
     status_badge_html,
+    style_plotly_fig,
     unique_option_labels,
 )
 
@@ -54,8 +60,8 @@ with c4:
 
 st.write("")
 
-tab_list, tab_create, tab_cats, tab_import = st.tabs(
-    ["📋 Payables List & Payments", "➕ Add Expense / Payable", "🏷️ Category Breakdown", "📥 CSV Import"]
+tab_list, tab_create, tab_upload_doc, tab_cats, tab_import = st.tabs(
+    ["📋 Payables List & Payments", "➕ Add Expense / Payable", "📄 Upload Bill (PDF/Image)", "🏷️ Category Breakdown", "📥 CSV Import"]
 )
 
 with tab_list:
@@ -120,7 +126,7 @@ with tab_list:
 
         with get_db_session() as db:
             pay_obj = PayablesService(db).get_payable(user_id, business_id, selected_id)
-            pview = next(v for v in PayablesService(db).list_payable_views(user_id, business_id, as_of=as_of) if v.id == selected_id)
+            pview = build_payable_view(pay_obj, as_of)
             payments = list(pay_obj.payments or [])
             exp_cats = PayablesService(db).list_categories(user_id, business_id, "expense")
 
@@ -155,6 +161,14 @@ with tab_list:
             else:
                 st.caption("No payments recorded yet.")
 
+            st.write("")
+            render_attachments_panel(
+                user_id,
+                business_id,
+                entity_type="payable",
+                entity_id=pview.id,
+            )
+
         with d2:
             if pview.lifecycle_status != "cancelled":
                 if pview.outstanding_balance > ZERO:
@@ -184,11 +198,15 @@ with tab_list:
                                 st.error(str(exc))
 
                 with st.expander("Edit Payable / Expected Date"):
-                    cat_edit_map = {c.name: c.id for c in exp_cats}
+                    cat_edit_map = {"— Uncategorized —": None}
+                    for c in exp_cats:
+                        cat_edit_map[c.name] = c.id
+                    cat_keys = list(cat_edit_map.keys())
+                    current_cat_idx = cat_keys.index(pview.category_name) if pview.category_name in cat_edit_map else 0
                     with st.form(f"edit_pay_{pview.id}"):
                         ed_desc = st.text_input("Description", value=pview.description)
                         ed_amt = st.number_input("Amount", value=float(pview.amount), min_value=0.01, format="%.2f")
-                        ed_cat = st.selectbox("Category", list(cat_edit_map.keys()), index=list(cat_edit_map.keys()).index(pview.category_name) if pview.category_name in cat_edit_map else 0)
+                        ed_cat = st.selectbox("Category", cat_keys, index=current_cat_idx)
                         has_due = st.checkbox("Has due date", value=pview.due_date is not None)
                         ed_due = st.date_input("Due date", value=pview.due_date or pview.bill_date)
                         has_exp = st.checkbox("Set expected payment date", value=pview.expected_payment_date is not None)
@@ -283,14 +301,139 @@ with tab_create:
             except Exception as exc:
                 st.error(str(exc))
 
+with tab_upload_doc:
+    st.subheader("Upload Bill / Expense Document (PDF / Image)")
+    st.caption(
+        "Upload a real supplier bill, receipt, or invoice PDF/photo (PNG, JPG, WEBP). "
+        "We'll extract fields for your review when possible — nothing is saved until you confirm."
+    )
+    bill_file = st.file_uploader(
+        "Choose a bill or receipt PDF/image",
+        type=["pdf", "png", "jpg", "jpeg", "webp"],
+        key="pay_doc_upload",
+    )
+    if bill_file is not None:
+        bill_bytes = bill_file.getvalue()
+        ext = "." + bill_file.name.rsplit(".", 1)[-1].lower() if "." in bill_file.name else ""
+        bill_mime = ALLOWED_EXTENSIONS.get(ext, bill_file.type or "application/octet-stream")
+        bill_sig = f"{bill_file.name}:{len(bill_bytes)}"
+
+        if bill_mime.startswith("image/"):
+            with st.expander("Preview uploaded image", expanded=True):
+                st.image(bill_bytes, width=420)
+
+        col_ex1, col_ex2 = st.columns([1.4, 2.6])
+        with col_ex1:
+            if st.button("✨ Extract Fields (Review First)", type="primary", key="pay_extract_btn", use_container_width=True):
+                with st.spinner("Reading document..."):
+                    extracted = extract_document_fields(
+                        bill_bytes,
+                        bill_file.name,
+                        bill_mime,
+                        doc_kind="bill/expense",
+                        allow_external_ai=ctx["ai_consent_external"],
+                    )
+                st.session_state["_pay_doc_extracted"] = {"sig": bill_sig, "data": extracted}
+        with col_ex2:
+            if not ctx["ai_consent_external"]:
+                st.caption("Tip: Enable AI consent in **Settings → Privacy & Data** to auto-extract fields using Groq/Gemini.")
+
+        state_ex = st.session_state.get("_pay_doc_extracted")
+        extracted = state_ex["data"] if (state_ex and state_ex.get("sig") == bill_sig) else None
+        if extracted:
+            st.caption(f"Extraction engine: `{extracted.extractor_used}`")
+            for w in extracted.warnings:
+                st.warning(w)
+
+        with get_db_session() as db:
+            doc_cats = PayablesService(db).list_categories(user_id, business_id, "expense")
+        doc_cat_map = {c.name: c.id for c in doc_cats}
+
+        st.markdown("##### Review & Confirm Before Saving")
+        with st.form("pay_doc_review_form"):
+            c1, c2 = st.columns(2)
+            default_desc = (
+                extracted.description
+                or (f"Bill {extracted.invoice_number}" if extracted and extracted.invoice_number else "")
+                if extracted
+                else ""
+            )
+            default_amt = (
+                float(extracted.total_amount)
+                if extracted and extracted.total_amount is not None
+                else (float(extracted.subtotal) if extracted and extracted.subtotal is not None else 0.0)
+            )
+            with c1:
+                r_desc = st.text_input("Description *", value=default_desc, placeholder="e.g., Electricity bill — Dec")
+                r_amt = st.number_input("Total Amount *", min_value=0.0, value=default_amt, step=100.0, format="%.2f")
+                r_sup = st.text_input("Supplier name (optional)", value=(extracted.counterparty_name if extracted and extracted.counterparty_name else ""))
+            with c2:
+                r_cat = st.selectbox("Category *", list(doc_cat_map.keys()))
+                r_bill_dt = st.date_input("Bill date *", value=(extracted.issue_date if extracted and extracted.issue_date else as_of))
+                r_use_due = st.checkbox("Has due date", value=True)
+                r_due_dt = st.date_input("Due date", value=(extracted.due_date if extracted and extracted.due_date else as_of + timedelta(days=15)))
+            r_notes = st.text_area("Notes (optional)", value=(extracted.notes if extracted and extracted.notes else ""))
+            r_paid = st.checkbox("Mark as already paid (deducts from current cash)")
+
+            if st.form_submit_button("Confirm, Save Bill & Attach Document", type="primary", use_container_width=True):
+                try:
+                    with get_db_session() as db:
+                        sup_id = None
+                        if r_sup.strip():
+                            sup_repo = SupplierRepository(db)
+                            sup = sup_repo.get_by_name(business_id, r_sup.strip())
+                            if sup is None:
+                                sup = SupplierService(db).create_supplier(
+                                    user_id, business_id, PartyCreate(name=r_sup.strip())
+                                )
+                            sup_id = sup.id
+                        pay = PayablesService(db).create_payable(
+                            user_id,
+                            business_id,
+                            PayableCreate(
+                                description=r_desc,
+                                amount=Decimal(str(r_amt)),
+                                bill_date=r_bill_dt,
+                                due_date=r_due_dt if r_use_due else None,
+                                supplier_id=sup_id,
+                                category_id=doc_cat_map[r_cat],
+                                notes=r_notes or None,
+                            ),
+                        )
+                        if r_paid:
+                            PaymentService(db).record_payable_payment(
+                                user_id,
+                                business_id,
+                                pay.id,
+                                PaymentCreate(
+                                    amount=Decimal(str(r_amt)),
+                                    payment_date=r_bill_dt,
+                                    payment_method="Bank Transfer",
+                                ),
+                            )
+                        AttachmentService(db).save_attachment(
+                            user_id,
+                            business_id,
+                            entity_type="payable",
+                            entity_id=pay.id,
+                            file_name=bill_file.name,
+                            file_bytes=bill_bytes,
+                        )
+                    st.session_state.pop("_pay_doc_extracted", None)
+                    flash_message("success", f"Saved bill '{r_desc}' with attached document '{bill_file.name}'!")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+
 with tab_cats:
     st.subheader("Expenses by Category (All Active Records)")
     if summary["by_category"]:
         cdf = pd.DataFrame(
             [{"Category": k, "Amount": float(v), "Formatted": fmt_money(v, ctx)} for k, v in summary["by_category"].items()]
         )
-        fig = px.bar(cdf, x="Amount", y="Category", orientation="h", text="Formatted", color_discrete_sequence=["#334155"])
-        fig.update_layout(yaxis={"categoryorder": "total ascending"}, height=320, margin=dict(l=10, r=10, t=10, b=10))
+        fig = px.bar(cdf, x="Amount", y="Category", orientation="h", text="Formatted", color_discrete_sequence=["#2563eb"])
+        style_plotly_fig(fig, height=330, legend_top=False)
+        fig.update_layout(yaxis={"categoryorder": "total ascending"})
         st.plotly_chart(fig, use_container_width=True)
         st.dataframe(cdf[["Category", "Formatted"]], use_container_width=True, hide_index=True)
     else:

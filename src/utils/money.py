@@ -20,7 +20,10 @@ def to_decimal(value: Any, default: Decimal = ZERO) -> Decimal:
     if isinstance(value, bool):
         return default
     if isinstance(value, str):
-        cleaned = value.strip().replace(",", "").replace("₹", "").replace("$", "").replace("€", "").replace("£", "")
+        cleaned = value.strip().replace(",", "")
+        for prefix in ("AED", "S$", "C$", "A$", "₹", "$", "€", "£"):
+            cleaned = cleaned.replace(prefix, "")
+        cleaned = cleaned.strip()
         if not cleaned:
             return default
         try:

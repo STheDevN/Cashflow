@@ -37,6 +37,16 @@ class PartyUpdate(BaseModel):
     address: str | None = None
     notes: str | None = None
 
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Name cannot be empty.")
+        return cleaned
+
     @field_validator("email")
     @classmethod
     def _validate_optional_email(cls, v: str | None) -> str | None:
