@@ -196,10 +196,11 @@ def _call_groq_vision(file_bytes: bytes, mime_type: str, doc_kind: str, settings
             }
         ],
         "temperature": 0.0,
-        "max_tokens": 600,
+        "max_tokens": 1200,
     }
     resp = requests.post(GROQ_CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=45)
-    resp.raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(f"Groq Vision HTTP {resp.status_code}: {resp.text[:200]}")
     choices = resp.json().get("choices") or []
     content = (choices[0].get("message") or {}).get("content") if choices else None
     if not content:
@@ -221,10 +222,11 @@ def _call_groq_text(text: str, doc_kind: str, settings: Settings) -> str:
             }
         ],
         "temperature": 0.0,
-        "max_tokens": 600,
+        "max_tokens": 1200,
     }
     resp = requests.post(GROQ_CHAT_COMPLETIONS_URL, headers=headers, json=payload, timeout=40)
-    resp.raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(f"Groq HTTP {resp.status_code}: {resp.text[:200]}")
     choices = resp.json().get("choices") or []
     content = (choices[0].get("message") or {}).get("content") if choices else None
     if not content:
@@ -288,7 +290,10 @@ def extract_document_fields(
                 res.warnings.append("Please review all AI-extracted fields before saving.")
                 return res
             except Exception as exc:
-                logger.warning("Groq PDF text extraction failed: %s", type(exc).__name__)
+                logger.warning("Groq PDF text extraction failed: %s", exc)
+                res = _regex_extract_from_text(text)
+                res.warnings.append(f"Groq AI extraction failed ({str(exc)[:140]}).")
+                return res
 
         res = _regex_extract_from_text(text)
         if not allow_external_ai and cfg.active_ai_provider:
@@ -314,11 +319,11 @@ def extract_document_fields(
                 res.warnings.append("Please review all AI-extracted fields before saving.")
                 return res
             except Exception as exc:
-                logger.warning("Groq Vision extraction failed: %s", type(exc).__name__)
+                logger.warning("Groq Vision extraction failed: %s", exc)
                 return ExtractedDocumentResult(
                     extractor_used="manual_only",
                     warnings=[
-                        f"Groq Vision extraction failed ({type(exc).__name__}). "
+                        f"Groq Vision extraction failed ({str(exc)[:160]}). "
                         "You can still attach this image and fill in the details manually below."
                     ],
                 )

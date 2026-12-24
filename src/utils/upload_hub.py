@@ -27,7 +27,7 @@ from src.services.invoice_service import InvoiceService
 from src.services.payables_service import PayablesService
 from src.services.payment_service import PaymentService
 from src.services.supplier_service import SupplierService
-from src.utils.ui_helpers import flash_message, render_page_header
+from src.utils.ui_helpers import flash_message, render_flash_messages, render_page_header
 
 
 def _file_sig(kind: str, name: str, data: bytes) -> str:
@@ -164,6 +164,10 @@ def render_document_upload_hub(
         )
 
     cache: dict[str, ExtractedDocumentResult] = st.session_state.setdefault("_cfiq_hub_extracted", {})
+    hub_ver = int(st.session_state.get("_cfiq_hub_ver", 0))
+
+    if is_onboarding:
+        render_flash_messages()
 
     if pending_docs:
         st.write("")
@@ -176,6 +180,7 @@ def render_document_upload_hub(
                 key="hub_extract_all",
             ):
                 prog = st.progress(0.0, text="Extracting fields from documents...")
+                extracted_ok = 0
                 for idx, doc in enumerate(pending_docs, start=1):
                     res = extract_document_fields(
                         doc["bytes"],
@@ -185,9 +190,34 @@ def render_document_upload_hub(
                         allow_external_ai=consent_enabled,
                     )
                     cache[doc["sig"]] = res
+                    if any([res.invoice_number, res.counterparty_name, res.subtotal, res.total_amount, res.description]):
+                        extracted_ok += 1
                     prog.progress(idx / len(pending_docs), text=f"Processed {idx}/{len(pending_docs)}: {doc['name']}")
                 prog.empty()
-                st.success("Extraction finished! Review the fields below and click Save to update your dashboard.")
+
+                # Force Streamlit to re-bind form widget values from the freshly extracted cache
+                # (Streamlit ignores `value=` if an older widget key already exists in session_state).
+                prefixes = (
+                    "hub_inc_", "hub_inv_num_", "hub_cust_", "hub_issue_", "hub_due_",
+                    "hub_sub_", "hub_tax_", "hub_idesc_", "hub_ipaid_",
+                    "hub_bdesc_", "hub_sup_", "hub_bdt_", "hub_bdue_", "hub_bamt_",
+                    "hub_bcat_", "hub_bpaid_",
+                )
+                for k in [k for k in list(st.session_state.keys()) if k.startswith(prefixes)]:
+                    st.session_state.pop(k, None)
+                st.session_state["_cfiq_hub_ver"] = hub_ver + 1
+
+                if extracted_ok == len(pending_docs):
+                    flash_message(
+                        "success",
+                        f"Extracted fields from all {extracted_ok}/{len(pending_docs)} document(s)! Review below and click Save.",
+                    )
+                else:
+                    flash_message(
+                        "warning",
+                        f"Extracted fields from {extracted_ok}/{len(pending_docs)} document(s). Check warnings below for any manual entries needed.",
+                    )
+                st.rerun()
 
         st.divider()
         st.markdown("### Review & Confirm Extracted Records")
@@ -198,10 +228,11 @@ def render_document_upload_hub(
         cat_map = {c.name: c.id for c in exp_cats}
         cat_names = list(cat_map.keys())
 
-        with st.form("hub_bulk_review_form"):
+        with st.form(f"hub_bulk_review_form_{hub_ver}"):
             reviewed_entries: list[dict] = []
             for idx, doc in enumerate(pending_docs):
                 sig = doc["sig"]
+                wk = f"{sig}_{hub_ver}"
                 ex = cache.get(sig)
                 is_inv = doc["kind"] == "invoice"
                 badge = "🧾 Customer Invoice" if is_inv else "💸 Supplier Bill / Expense"
@@ -217,7 +248,7 @@ def render_document_upload_hub(
                     with st.expander("Preview image"):
                         st.image(doc["bytes"], width=360)
 
-                include = st.checkbox("Include and save this record", value=True, key=f"hub_inc_{sig}")
+                include = st.checkbox("Include and save this record", value=True, key=f"hub_inc_{wk}")
 
                 if is_inv:
                     c1, c2, c3 = st.columns(3)
@@ -225,23 +256,23 @@ def render_document_upload_hub(
                         inv_num = st.text_input(
                             "Invoice number *",
                             value=(ex.invoice_number if ex and ex.invoice_number else ""),
-                            key=f"hub_inv_num_{sig}",
+                            key=f"hub_inv_num_{wk}",
                         )
                         cust_name = st.text_input(
                             "Customer name *",
                             value=(ex.counterparty_name if ex and ex.counterparty_name else ""),
-                            key=f"hub_cust_{sig}",
+                            key=f"hub_cust_{wk}",
                         )
                     with c2:
                         issue_dt = st.date_input(
                             "Issue date *",
                             value=(ex.issue_date if ex and ex.issue_date else as_of),
-                            key=f"hub_issue_{sig}",
+                            key=f"hub_issue_{wk}",
                         )
                         due_dt = st.date_input(
                             "Due date *",
                             value=(ex.due_date if ex and ex.due_date else as_of + timedelta(days=30)),
-                            key=f"hub_due_{sig}",
+                            key=f"hub_due_{wk}",
                         )
                     with c3:
                         sub_val = float(ex.subtotal) if ex and ex.subtotal is not None else 0.0
@@ -252,7 +283,7 @@ def render_document_upload_hub(
                             value=sub_val,
                             step=100.0,
                             format="%.2f",
-                            key=f"hub_sub_{sig}",
+                            key=f"hub_sub_{wk}",
                         )
                         tax_amt = st.number_input(
                             "Tax amount",
@@ -260,17 +291,17 @@ def render_document_upload_hub(
                             value=tax_val,
                             step=50.0,
                             format="%.2f",
-                            key=f"hub_tax_{sig}",
+                            key=f"hub_tax_{wk}",
                         )
                     desc = st.text_input(
                         "Description (optional)",
                         value=(ex.description if ex and ex.description else ""),
-                        key=f"hub_idesc_{sig}",
+                        key=f"hub_idesc_{wk}",
                     )
                     paid_now = st.checkbox(
                         "Already received full payment (adds to current cash)",
                         value=False,
-                        key=f"hub_ipaid_{sig}",
+                        key=f"hub_ipaid_{wk}",
                     )
                     reviewed_entries.append(
                         {
@@ -291,6 +322,7 @@ def render_document_upload_hub(
                     default_desc = (
                         ex.description
                         or (f"Bill {ex.invoice_number}" if ex and ex.invoice_number else "")
+                        or (f"{ex.counterparty_name} bill" if ex and ex.counterparty_name else "")
                         if ex
                         else ""
                     )
@@ -304,23 +336,23 @@ def render_document_upload_hub(
                         desc = st.text_input(
                             "Description *",
                             value=default_desc,
-                            key=f"hub_bdesc_{sig}",
+                            key=f"hub_bdesc_{wk}",
                         )
                         sup_name = st.text_input(
                             "Supplier name (optional)",
                             value=(ex.counterparty_name if ex and ex.counterparty_name else ""),
-                            key=f"hub_sup_{sig}",
+                            key=f"hub_sup_{wk}",
                         )
                     with c2:
                         bill_dt = st.date_input(
                             "Bill date *",
                             value=(ex.issue_date if ex and ex.issue_date else as_of),
-                            key=f"hub_bdt_{sig}",
+                            key=f"hub_bdt_{wk}",
                         )
                         due_dt = st.date_input(
                             "Due date",
                             value=(ex.due_date if ex and ex.due_date else as_of + timedelta(days=15)),
-                            key=f"hub_bdue_{sig}",
+                            key=f"hub_bdue_{wk}",
                         )
                     with c3:
                         amount = st.number_input(
@@ -329,17 +361,17 @@ def render_document_upload_hub(
                             value=default_amt,
                             step=100.0,
                             format="%.2f",
-                            key=f"hub_bamt_{sig}",
+                            key=f"hub_bamt_{wk}",
                         )
                         cat_choice = st.selectbox(
                             "Category *",
                             cat_names,
-                            key=f"hub_bcat_{sig}",
+                            key=f"hub_bcat_{wk}",
                         )
                     paid_now = st.checkbox(
                         "Already paid in full (deducts from current cash)",
                         value=False,
-                        key=f"hub_bpaid_{sig}",
+                        key=f"hub_bpaid_{wk}",
                     )
                     reviewed_entries.append(
                         {

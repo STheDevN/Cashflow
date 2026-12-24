@@ -296,10 +296,10 @@ def get_settings() -> Settings:
         session_secret=_load_or_create_session_secret(app_env),
         ai_provider=(_env_or_secret("AI_PROVIDER", "auto") or "auto").strip().lower(),
         groq_api_key=_env_or_secret("GROQ_API_KEY") or None,
-        groq_model=(_env_or_secret("GROQ_MODEL", "llama-3.3-70b-versatile") or "llama-3.3-70b-versatile").strip(),
+        groq_model=(_env_or_secret("GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b").strip(),
         groq_vision_model=(
-            _env_or_secret("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
-            or "meta-llama/llama-4-scout-17b-16e-instruct"
+            _env_or_secret("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
+            or "qwen/qwen3.8-27b"
         ).strip(),
         gemini_api_key=_env_or_secret("GEMINI_API_KEY") or None,
         gemini_model=(_env_or_secret("GEMINI_MODEL", "gemini-2.0-flash") or "gemini-2.0-flash").strip(),

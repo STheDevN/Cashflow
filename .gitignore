@@ -51,6 +51,11 @@ logs/
 *.swp
 *~
 
+# Internal Working Docs (kept locally, not pushed)
+CASHFLOW_IQ_2_ROADMAP.md
+DEPLOYMENT_AND_STATUS.md
+PILOT_GUIDE.md
+
 # IDE & OS
 .vscode/
 .idea/

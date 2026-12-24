@@ -125,8 +125,8 @@ def test_document_extractor_parsing_and_groq_vision_consent(monkeypatch):
         session_secret="test-session-secret",
         ai_provider="groq",
         groq_api_key="test-key",
-        groq_model="llama-3.3-70b-versatile",
-        groq_vision_model="meta-llama/llama-4-scout-17b-16e-instruct",
+        groq_model="openai/gpt-oss-120b",
+        groq_vision_model="qwen/qwen3.8-27b",
         gemini_api_key=None,
         gemini_model="gemini-2.0-flash",
         ai_enabled=True,
@@ -170,4 +170,4 @@ def test_document_extractor_parsing_and_groq_vision_consent(monkeypatch):
     assert res.extractor_used == "groq_vision"
     assert res.counterparty_name == "PowerCo"
     assert res.total_amount == Decimal("500.00")
-    assert mock_post.call_args.kwargs["json"]["model"] == "meta-llama/llama-4-scout-17b-16e-instruct"
+    assert mock_post.call_args.kwargs["json"]["model"] == "qwen/qwen3.8-27b"
