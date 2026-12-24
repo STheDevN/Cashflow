@@ -12,6 +12,7 @@ from src.config.settings import (
     BUSINESS_TYPES,
     COMMON_TIMEZONES,
     SUPPORTED_CURRENCIES,
+    get_production_readiness_issues,
     get_settings,
 )
 from src.database.connection import get_db_session
@@ -21,6 +22,7 @@ from src.schemas.business import BusinessUpdate
 from src.services.alert_service import AlertService
 from src.services.auth_service import AuthService
 from src.services.backup_service import BackupService
+from src.services.insight_telemetry_service import InsightTelemetryService
 from src.services.payables_service import PayablesService
 from src.utils.ui_helpers import flash_message, fmt_dt, render_page_header, require_auth
 
@@ -174,8 +176,61 @@ with tab_privacy:
 
     st.caption(
         f"Database backend: `{settings.masked_database_url}` · "
+        f"Attachment storage: `{settings.effective_storage_backend}` · "
         f"Active AI provider: `{provider or 'local_grounded'}`"
         + (f" (`{settings.active_ai_model}`)" if settings.active_ai_model else "")
+    )
+
+    st.divider()
+    st.subheader("Active Sessions & Production Safety")
+    with get_db_session() as db:
+        active_sessions = AuthService(db).list_active_sessions(user_id)
+        telemetry_summary = InsightTelemetryService(db).get_summary(user_id, business_id)
+
+    sc1, sc2 = st.columns([2.5, 1.5])
+    with sc1:
+        st.caption(
+            f"You currently have **{len(active_sessions)}** active signed-in session(s). "
+            "If you opened your link on a shared device, sign out all devices immediately."
+        )
+    with sc2:
+        if st.button("Sign Out All Devices", key="btn_revoke_all_sessions", use_container_width=True):
+            with get_db_session() as db:
+                revoked = AuthService(db).revoke_all_user_sessions(user_id)
+            st.query_params.pop("session", None)
+            for key in ["user_id", "user_name", "user_email", "session_token", "business_id", "business_name", "ai_messages"]:
+                st.session_state.pop(key, None)
+            flash_message("info", f"Revoked {revoked} active session(s). Please sign in again.")
+            st.rerun()
+
+    readiness_issues = get_production_readiness_issues(settings)
+    if readiness_issues:
+        with st.expander(f"Pre-Launch Safety Checklist ({len(readiness_issues)} item(s) pending)"):
+            for item in readiness_issues:
+                st.markdown(f"- {item}")
+    else:
+        st.success("All automated pre-launch production safety checks passed.")
+
+    st.divider()
+    st.subheader("Insight Usefulness & Pilot Feedback")
+    st.caption(
+        f"Events recorded: **{telemetry_summary['total_events']}** · "
+        f"Opened records: **{telemetry_summary['viewed_records']}** · "
+        f"Handled: **{telemetry_summary['acted']}** · "
+        f"Dismissed: **{telemetry_summary['dismissed']}** · "
+        f"Useful votes: **{telemetry_summary['useful_yes']} / {telemetry_summary['useful_yes'] + telemetry_summary['useful_no']}**"
+        + (
+            f" ({telemetry_summary['useful_rate_pct']}%)"
+            if telemetry_summary["useful_rate_pct"] is not None
+            else ""
+        )
+    )
+    st.download_button(
+        "Export Pilot Feedback JSON",
+        data=json.dumps(telemetry_summary, indent=2),
+        file_name=f"cashflow_iq_insight_feedback_{ctx['as_of']}.json",
+        mime="application/json",
+        key="download_insight_feedback",
     )
 
     st.divider()

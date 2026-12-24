@@ -23,8 +23,13 @@ from src.schemas.auth import PasswordResetConfirm, UserLogin, UserRegister
 from src.schemas.business import BusinessCreate
 from src.services.auth_service import AuthService
 from src.utils.dates import today_in_timezone
+from src.utils.observability import configure_logging, init_sentry
 from src.utils.ui_helpers import ensure_db_ready, flash_message, inject_styles, render_flash_messages
 from src.utils.upload_hub import render_document_upload_hub
+
+_boot_settings = get_settings()
+configure_logging(_boot_settings.log_level, json_format=_boot_settings.is_production)
+init_sentry(_boot_settings.sentry_dsn, environment=_boot_settings.app_env)
 
 st.set_page_config(
     page_title="CashFlow IQ — Financial Command Centre",

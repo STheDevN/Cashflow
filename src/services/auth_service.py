@@ -12,7 +12,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy.orm import Session
 
 from src.config.settings import DEFAULT_EXPENSE_CATEGORIES, DEFAULT_INCOME_CATEGORIES, get_settings
-from src.database.models import Business, Invoice, PasswordResetToken, Payable, User, UserSession
+from src.database.models import AuthRateLimit, Business, Invoice, PasswordResetToken, Payable, User, UserSession
 from src.database.repositories import (
     AuditLogRepository,
     BusinessRepository,
@@ -23,13 +23,16 @@ from src.database.repositories import (
 from src.schemas.auth import PasswordResetConfirm, UserLogin, UserRegister
 from src.schemas.business import BusinessCreate, BusinessUpdate
 from src.utils.dates import today_in_timezone, utc_now
-from src.utils.security import hash_password, login_rate_limiter, reset_rate_limiter, verify_password
+from src.utils.observability import log_event
+from src.utils.security import hash_password, verify_password
 from src.utils.validators import normalize_email
 
 logger = logging.getLogger(__name__)
 
 SESSION_TTL_SECONDS = 7 * 24 * 3600  # 7 days
 RESET_TTL_MINUTES = 30
+RATE_LIMIT_MAX_ATTEMPTS = 5
+RATE_LIMIT_WINDOW_SECONDS = 900
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
 
 
@@ -60,15 +63,78 @@ class AuthService:
         pw_hash = hash_password(payload.password)
         return self.users.create(name=payload.name, email=payload.email, password_hash=pw_hash)
 
+    # --- DB-backed persistent rate limiting (shared across restarts/workers) ---
+
+    def _check_rate_limit(self, scope: str, identifier: str) -> None:
+        norm = (identifier or "").strip().lower()[:255]
+        now = utc_now()
+        row = (
+            self.db.query(AuthRateLimit)
+            .filter(AuthRateLimit.scope == scope, AuthRateLimit.identifier == norm)
+            .first()
+        )
+        if row is None:
+            return
+        if row.locked_until is not None and _as_utc(row.locked_until) > now:
+            retry_sec = max(1, int((_as_utc(row.locked_until) - now).total_seconds()))
+            retry_min = max(1, (retry_sec + 59) // 60)
+            raise ValueError(
+                f"Too many failed attempts. Please wait about {retry_min} minute(s) before trying again."
+            )
+        if (now - _as_utc(row.window_started_at)).total_seconds() >= RATE_LIMIT_WINDOW_SECONDS:
+            self.db.delete(row)
+            self.db.flush()
+
+    def _record_rate_limit_failure(self, scope: str, identifier: str) -> None:
+        norm = (identifier or "").strip().lower()[:255]
+        now = utc_now()
+        row = (
+            self.db.query(AuthRateLimit)
+            .filter(AuthRateLimit.scope == scope, AuthRateLimit.identifier == norm)
+            .first()
+        )
+        if row is None:
+            row = AuthRateLimit(
+                scope=scope,
+                identifier=norm,
+                failure_count=1,
+                window_started_at=now,
+                locked_until=None,
+            )
+            self.db.add(row)
+        else:
+            if (now - _as_utc(row.window_started_at)).total_seconds() >= RATE_LIMIT_WINDOW_SECONDS:
+                row.failure_count = 1
+                row.window_started_at = now
+                row.locked_until = None
+            else:
+                row.failure_count += 1
+            if row.failure_count >= RATE_LIMIT_MAX_ATTEMPTS:
+                row.locked_until = now + timedelta(seconds=RATE_LIMIT_WINDOW_SECONDS)
+        self.db.flush()
+
+    def _reset_rate_limit(self, scope: str, identifier: str) -> None:
+        norm = (identifier or "").strip().lower()[:255]
+        row = (
+            self.db.query(AuthRateLimit)
+            .filter(AuthRateLimit.scope == scope, AuthRateLimit.identifier == norm)
+            .first()
+        )
+        if row is not None:
+            self.db.delete(row)
+            self.db.flush()
+
     def authenticate_user(self, payload: UserLogin) -> User:
-        login_rate_limiter.check(payload.email)
+        self._check_rate_limit("login", payload.email)
         user = self.users.get_by_email(payload.email)
         if user is None or not verify_password(payload.password, user.password_hash):
-            login_rate_limiter.record_failure(payload.email)
+            self._record_rate_limit_failure("login", payload.email)
+            log_event("auth_login_failed", level="warning", email_hash=_hash_token(payload.email)[:12])
             raise ValueError(
                 "Invalid email or password. Passwords are case-sensitive — check Caps Lock or use 'Forgot Password' to reset."
             )
-        login_rate_limiter.reset(payload.email)
+        self._reset_rate_limit("login", payload.email)
+        log_event("auth_login_succeeded", user_id=user.id)
         return user
 
     # --- Persistent signed session tokens ---
@@ -135,8 +201,19 @@ class AuthService:
             record.revoked_at = utc_now()
             self.db.flush()
 
-    def revoke_all_user_sessions(self, user_id: str) -> None:
-        """Revoke every active session for a user (used after password reset)."""
+    def list_active_sessions(self, user_id: str) -> list[UserSession]:
+        """Return currently active (unrevoked, unexpired) sessions for a user."""
+        now = utc_now()
+        rows = (
+            self.db.query(UserSession)
+            .filter(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+            .order_by(UserSession.created_at.desc())
+            .all()
+        )
+        return [r for r in rows if _as_utc(r.expires_at) > now]
+
+    def revoke_all_user_sessions(self, user_id: str) -> int:
+        """Revoke every active session for a user (used after password reset or security action)."""
         now = utc_now()
         active = (
             self.db.query(UserSession)
@@ -146,14 +223,16 @@ class AuthService:
         for sess in active:
             sess.revoked_at = now
         self.db.flush()
+        log_event("auth_sessions_revoked_all", user_id=user_id, count=len(active))
+        return len(active)
 
     # --- Password reset flow (email via Resend, or dev code in local mode) ---
 
     def request_password_reset(self, email: str) -> dict[str, str | bool | None]:
         """Generate a single-use 6-digit password reset code."""
         normalized = normalize_email(email)
-        reset_rate_limiter.check(normalized)
-        reset_rate_limiter.record_failure(normalized)
+        self._check_rate_limit("reset", normalized)
+        self._record_rate_limit_failure("reset", normalized)
         user = self.users.get_by_email(normalized)
         settings = get_settings()
         is_prod = settings.app_env.lower() == "production"

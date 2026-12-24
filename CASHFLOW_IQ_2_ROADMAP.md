@@ -18,10 +18,10 @@ Every suggestion from the manager review is mapped below to its concrete module,
 | 1.5 | GitHub Actions CI/CD (compile, migrate, drift check, pytest) | `.github/workflows/ci.yml` running on every push/PR to `main` | **Done (2.0)** |
 | 1.6 | Require confirmation when invoice edit creates unapplied credit | `pages/invoices.py` edit form shows exact financial impact + explicit confirmation checkbox | **Done (2.0)** |
 | 1.7 | Money & party input validation hardening | `src/utils/money.py` strips `AED`/`S$`/`C$`/`A$`; `src/schemas/party.py` rejects whitespace-only `name` | **Done (2.0)** |
-| 1.8 | Production PostgreSQL deployment & test run | Neon PostgreSQL + `alembic upgrade head` + pytest against `DATABASE_URL` | **Ops Action (Manual)** |
-| 1.9 | Persistent object storage for attachments (R2/S3) | Abstract `AttachmentService` backend to Cloudflare R2 / S3 | **Queued (Infra)** |
-| 1.10 | Replace URL-based session token with `HttpOnly` cookie | Streamlit lacks native `set_cookie()`; tracked for FastAPI/Next.js frontend phase | **Documented Constraint** |
-| 1.11 | Monitoring & structured error tracking | Add Sentry / uptime checks during pilot deploy | **Queued (Infra)** |
+| 1.8 | Production PostgreSQL deployment & test run | CI `verify-postgres` job in `.github/workflows/ci.yml` runs migrations, drift check & pytest on Postgres 16; Neon DB provisioning remains manual | **CI Ready / Neon Manual** |
+| 1.9 | Persistent object storage for attachments (R2/S3) | `AttachmentService` refactored with pluggable `StorageBackend` + Cloudflare R2 (`R2StorageBackend` via `boto3`, local fallback for dev) | **Done (Sprint 2)** |
+| 1.10 | Replace URL-based session token with `HttpOnly` cookie | Streamlit lacks native `set_cookie()`; added Active Sessions + **Sign Out All Devices** + DB-backed `AuthRateLimit` + mandatory `SESSION_SECRET` in production; `HttpOnly` cookies tracked for FastAPI/Next.js phase | **Hardened (Constraint)** |
+| 1.11 | Monitoring & structured error tracking | `src/utils/observability.py` (secret-redacted JSON logging + optional Sentry DSN hook) + pre-launch checklist in Settings | **Done (Sprint 2)** |
 | 1.12 | Privacy policy & DPDP Act 2023 legal review | External legal review before public launch | **Ops Action (Manual)** |
 
 ---
@@ -35,7 +35,7 @@ Every suggestion from the manager review is mapped below to its concrete module,
 | 2.3 | **KPI drill-downs & trends** (jump from metric → contributing records; vs prior 30d delta) | `pages/overview.py` enhanced KPI sub-deltas + quick drill-down buttons | **Done (2.0)** |
 | 2.4 | **Daily Action Centre** on Overview | `pages/overview.py` surfaces top 3 Financial Health priorities with direct jump actions | **Done (2.0)** |
 | 2.5 | **AI Copilot intent fixes & richer explanations** (combined overdue+upcoming, top-customer refs, MoM comparison, honest "insufficient data" fallback) | `src/ai/data_context.py` + `src/ai/assistant.py` + `pages/ai_assistant.py` | **Done (2.0)** |
-| 2.6 | **Real-world pilot validation** (5–10 small-business owners) | Observe onboarding, data entry, forecast trust, and willingness to pay | **Post-Deploy Validation** |
+| 2.6 | **Real-world pilot validation** (5–10 small-business owners) | `InsightTelemetryService` (`insight_events` table, feedback buttons, JSON export) + `PILOT_GUIDE.md` observation script ready; live sessions next | **Instrumented (Pilot Next)** |
 
 ---
 
@@ -47,7 +47,7 @@ Every suggestion from the manager review is mapped below to its concrete module,
 | 3.2 | **Interactive what-if simulation** (delay days, extra expense, collection slippage % — read-only, never alters DB) | `src/services/forecast_service.py` (`simulate_what_if`) + `pages/cash_flow.py` sliders | **Done (2.0)** |
 | 3.3 | **Expense trend analysis / category spikes** | `src/services/health_service.py` & `src/services/analytics_service.py` (current 30d vs prior 30d) | **Done (2.0)** |
 | 3.4 | **Recurring invoices & expenses** | Scheduled recurrence rules without duplicating paid history | **Next Sprint (2.1)** |
-| 3.5 | **Forecast vs actual tracking over time** | Snapshot table storing historical projections vs actual closing cash | **Next Sprint (2.1)** |
+| 3.5 | **Forecast vs actual tracking over time** | `forecast_snapshots` table + `ForecastSnapshotService` + **Forecast vs. Actual Accuracy** section in Cash Flow + SME benchmark backtest | **Done (Sprint 2)** |
 
 ---
 

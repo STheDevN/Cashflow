@@ -104,6 +104,39 @@ class Settings:
     default_currency: str
     default_timezone: str
     max_upload_size_mb: int
+    storage_backend: str = "auto"
+    r2_endpoint_url: str | None = None
+    sentry_dsn: str | None = None
+
+    @property
+    def is_r2_configured(self) -> bool:
+        return bool(
+            (self.r2_endpoint_url or self.r2_account_id)
+            and self.r2_access_key_id
+            and self.r2_secret_access_key
+            and self.r2_bucket_name
+        )
+
+    @property
+    def effective_r2_endpoint_url(self) -> str | None:
+        if self.r2_endpoint_url and self.r2_endpoint_url.strip():
+            return self.r2_endpoint_url.strip().rstrip("/")
+        if self.r2_account_id and self.r2_account_id.strip():
+            return f"https://{self.r2_account_id.strip()}.r2.cloudflarestorage.com"
+        return None
+
+    @property
+    def effective_storage_backend(self) -> str:
+        pref = (self.storage_backend or "auto").strip().lower()
+        if pref == "local":
+            return "local"
+        if pref == "r2":
+            return "r2"
+        return "r2" if self.is_r2_configured else "local"
+
+    @property
+    def is_production(self) -> bool:
+        return (self.app_env or "").strip().lower() == "production"
 
     @property
     def is_sqlite(self) -> bool:
@@ -201,11 +234,22 @@ def _env_or_secret(key: str, default: str | None = None) -> str | None:
     return default
 
 
-def _load_or_create_session_secret() -> str:
-    """Return SESSION_SECRET from env/st.secrets, or persist a random local secret file."""
+def _load_or_create_session_secret(app_env: str = "development") -> str:
+    """Return SESSION_SECRET from env/st.secrets.
+
+    In production, a strong explicit SESSION_SECRET is mandatory so signed tokens
+    do not silently break across container restarts.
+    """
     env_secret = (_env_or_secret("SESSION_SECRET", "") or "").strip()
+    is_prod = (app_env or "").strip().lower() == "production"
     if env_secret:
+        if is_prod and len(env_secret) < 24:
+            raise RuntimeError("SESSION_SECRET must be at least 24 characters in production.")
         return env_secret
+    if is_prod:
+        raise RuntimeError(
+            "SESSION_SECRET environment variable or Streamlit secret is required when APP_ENV=production."
+        )
     secret_file = PROJECT_ROOT / ".session_secret"
     if secret_file.exists():
         stored = secret_file.read_text(encoding="utf-8").strip()
@@ -219,18 +263,37 @@ def _load_or_create_session_secret() -> str:
     return generated
 
 
+def get_production_readiness_issues(settings: Settings) -> list[str]:
+    """Return human-readable safety checks that need attention before public launch."""
+    issues: list[str] = []
+    if settings.is_sqlite:
+        issues.append("Database is SQLite — switch DATABASE_URL to PostgreSQL before public launch.")
+    if settings.effective_storage_backend != "r2":
+        issues.append("Attachment storage is local disk — configure Cloudflare R2 credentials for persistence.")
+    if not settings.is_production:
+        issues.append(f"APP_ENV is '{settings.app_env}' (set to 'production' for live deployment).")
+    if len(settings.session_secret or "") < 24:
+        issues.append("SESSION_SECRET is shorter than 24 characters.")
+    if not settings.sentry_dsn:
+        issues.append("SENTRY_DSN is not configured (optional, recommended for crash monitoring).")
+    if settings.is_production and not (settings.resend_api_key and settings.reminder_from_email):
+        issues.append("Resend email credentials are missing (required for production password resets).")
+    return issues
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Load and cache runtime settings."""
+    app_env = (_env_or_secret("APP_ENV", "development") or "development").strip()
     default_db_path = (PROJECT_ROOT / "cashflow_iq.db").as_posix()
     db_url = _resolve_database_url(_env_or_secret("DATABASE_URL", f"sqlite:///{default_db_path}") or "")
 
     return Settings(
-        app_env=(_env_or_secret("APP_ENV", "development") or "development").strip(),
+        app_env=app_env,
         app_name=(_env_or_secret("APP_NAME", "CashFlow IQ") or "CashFlow IQ").strip(),
         log_level=(_env_or_secret("LOG_LEVEL", "INFO") or "INFO").strip().upper(),
         database_url=db_url,
-        session_secret=_load_or_create_session_secret(),
+        session_secret=_load_or_create_session_secret(app_env),
         ai_provider=(_env_or_secret("AI_PROVIDER", "auto") or "auto").strip().lower(),
         groq_api_key=_env_or_secret("GROQ_API_KEY") or None,
         groq_model=(_env_or_secret("GROQ_MODEL", "llama-3.3-70b-versatile") or "llama-3.3-70b-versatile").strip(),
@@ -250,4 +313,7 @@ def get_settings() -> Settings:
         default_currency=(_env_or_secret("DEFAULT_CURRENCY", "INR") or "INR").strip().upper(),
         default_timezone=(_env_or_secret("DEFAULT_TIMEZONE", "Asia/Kolkata") or "Asia/Kolkata").strip(),
         max_upload_size_mb=int(_env_or_secret("MAX_UPLOAD_SIZE_MB", "5") or "5"),
+        storage_backend=(_env_or_secret("STORAGE_BACKEND", "auto") or "auto").strip().lower(),
+        r2_endpoint_url=_env_or_secret("R2_ENDPOINT_URL") or None,
+        sentry_dsn=_env_or_secret("SENTRY_DSN") or None,
     )

@@ -402,3 +402,56 @@ class PasswordResetToken(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False)
     used_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class AuthRateLimit(Base):
+    """Persistent sliding-window rate-limit counter shared across workers and restarts."""
+
+    __tablename__ = "auth_rate_limits"
+
+    scope = Column(String(32), primary_key=True)  # login | reset
+    identifier = Column(String(255), primary_key=True)
+    failure_count = Column(Integer, nullable=False, default=0)
+    window_started_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+
+
+class ForecastSnapshot(Base):
+    """Saved projection snapshot for forecast-vs-actual accuracy tracking."""
+
+    __tablename__ = "forecast_snapshots"
+    __table_args__ = (
+        Index("ix_forecast_snapshots_business_date", "business_id", "as_of_date"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    business_id = Column(String(36), ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False)
+    as_of_date = Column(Date, nullable=False)
+    horizon_days = Column(Integer, nullable=False, default=30)
+    scenario = Column(String(32), nullable=False, default="conservative")  # optimistic | base | conservative
+    opening_cash = Column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
+    projected_inflows = Column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
+    projected_outflows = Column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
+    projected_closing_cash = Column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
+    created_by = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class InsightEvent(Base):
+    """Workspace-scoped decision telemetry for validating Financial Health insight usefulness."""
+
+    __tablename__ = "insight_events"
+    __table_args__ = (
+        Index("ix_insight_events_business_created", "business_id", "created_at"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    business_id = Column(String(36), ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    insight_key = Column(String(120), nullable=False)
+    insight_category = Column(String(64), nullable=False)
+    severity = Column(String(32), nullable=False, default="info")
+    event_type = Column(String(32), nullable=False)  # viewed_records | acted | dismissed | feedback
+    useful = Column(Boolean, nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)

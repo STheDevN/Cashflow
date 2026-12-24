@@ -7,9 +7,12 @@ import streamlit as st
 
 from src.database.connection import get_db_session
 from src.services.health_service import FinancialHealthService
+from src.services.insight_telemetry_service import InsightTelemetryService, make_insight_key
 from src.utils.ui_helpers import (
+    flash_message,
     fmt_dt,
     fmt_money,
+    render_flash_messages,
     render_kpi_card,
     render_page_header,
     require_auth,
@@ -17,6 +20,7 @@ from src.utils.ui_helpers import (
 
 user_id, business_id, ctx = require_auth()
 as_of = ctx["as_of"]
+render_flash_messages()
 
 render_page_header(
     "Financial Health",
@@ -86,6 +90,7 @@ st.write("")
 st.markdown(f"### Insights Requiring Attention ({len(report.insights)})")
 
 for idx, ins in enumerate(report.insights):
+    ins_key = make_insight_key(ins.category, ins.title)
     with st.container(border=True):
         top_l, top_r = st.columns([4.2, 1.1])
         with top_l:
@@ -100,6 +105,15 @@ for idx, ins in enumerate(report.insights):
         with top_r:
             st.write("")
             if st.button("Open Records →", key=f"fh_go_{idx}", use_container_width=True):
+                with get_db_session() as db:
+                    InsightTelemetryService(db).record_event(
+                        user_id,
+                        business_id,
+                        insight_key=ins_key,
+                        insight_category=ins.category,
+                        severity=ins.severity,
+                        event_type="viewed_records",
+                    )
                 st.switch_page(f"pages/{ins.target_page}.py")
 
         b1, b2 = st.columns(2)
@@ -111,6 +125,62 @@ for idx, ins in enumerate(report.insights):
             for rec_line in ins.supporting_records:
                 st.markdown(f"- {rec_line}")
             st.markdown(f"**What you can do next**\n\n{ins.next_action}")
+
+        fb1, fb2, fb3, fb4, fb_sp = st.columns([0.9, 1.1, 1.0, 1.0, 2.5])
+        with fb1:
+            if st.button("👍 Useful", key=f"fh_yes_{idx}", use_container_width=True):
+                with get_db_session() as db:
+                    InsightTelemetryService(db).record_event(
+                        user_id,
+                        business_id,
+                        insight_key=ins_key,
+                        insight_category=ins.category,
+                        severity=ins.severity,
+                        event_type="feedback",
+                        useful=True,
+                    )
+                flash_message("success", "Thanks — marked this insight as useful.")
+                st.rerun()
+        with fb2:
+            if st.button("👎 Not helpful", key=f"fh_no_{idx}", use_container_width=True):
+                with get_db_session() as db:
+                    InsightTelemetryService(db).record_event(
+                        user_id,
+                        business_id,
+                        insight_key=ins_key,
+                        insight_category=ins.category,
+                        severity=ins.severity,
+                        event_type="feedback",
+                        useful=False,
+                    )
+                flash_message("info", "Thanks — feedback recorded to improve insight accuracy.")
+                st.rerun()
+        with fb3:
+            if st.button("✓ Handled", key=f"fh_act_{idx}", use_container_width=True):
+                with get_db_session() as db:
+                    InsightTelemetryService(db).record_event(
+                        user_id,
+                        business_id,
+                        insight_key=ins_key,
+                        insight_category=ins.category,
+                        severity=ins.severity,
+                        event_type="acted",
+                    )
+                flash_message("success", "Action recorded.")
+                st.rerun()
+        with fb4:
+            if st.button("Dismiss", key=f"fh_dis_{idx}", use_container_width=True):
+                with get_db_session() as db:
+                    InsightTelemetryService(db).record_event(
+                        user_id,
+                        business_id,
+                        insight_key=ins_key,
+                        insight_category=ins.category,
+                        severity=ins.severity,
+                        event_type="dismissed",
+                    )
+                flash_message("info", "Dismissal recorded.")
+                st.rerun()
 
 if comp["category_spikes"]:
     st.write("")

@@ -13,6 +13,7 @@ from src.database.connection import get_db_session
 from src.schemas.cashflow import CashTransactionCreate
 from src.services.cashflow_service import CashFlowService
 from src.services.forecast_service import ForecastService
+from src.services.snapshot_service import ForecastSnapshotService
 from src.services.payables_service import PayablesService
 from src.utils.money import ZERO
 from src.utils.ui_helpers import (
@@ -216,6 +217,67 @@ with tab_scenarios:
     )
     if wi_fc.threshold_breach_dates:
         st.error(f"Under this what-if scenario, cash drops below your minimum threshold starting **{fmt_dt(wi_fc.threshold_breach_dates[0])}**.")
+
+    st.divider()
+    st.markdown("#### Forecast vs. Actual Accuracy Tracking")
+    st.caption(
+        "Save today's Optimistic, Base, and Conservative projections so CashFlow IQ can measure real error once the horizon completes."
+    )
+    snap_col1, snap_col2 = st.columns([1.4, 3.6])
+    with snap_col1:
+        if st.button(f"Save {horizon}d Scenario Snapshot", key="btn_save_fc_snapshot", use_container_width=True):
+            with get_db_session() as db:
+                ForecastSnapshotService(db).capture_all_scenarios(
+                    user_id, business_id, horizon_days=horizon, as_of=as_of
+                )
+            flash_message("success", f"Saved Optimistic, Base, and Conservative {horizon}-day snapshots for {fmt_dt(as_of)}.")
+            st.rerun()
+
+    with get_db_session() as db:
+        acc = ForecastSnapshotService(db).get_accuracy_report(user_id, business_id, as_of=as_of)
+
+    with snap_col2:
+        st.caption(
+            f"Saved snapshots: **{acc['total_snapshots']}** · "
+            f"Matured (ready to compare): **{acc['matured_count']}** · "
+            f"Pending horizon: **{acc['pending_count']}**"
+        )
+
+    if acc["by_scenario"]:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Scenario": str(row["scenario"]).title(),
+                        "Samples": row["sample_count"],
+                        "Mean Abs Error (MAE)": fmt_money(row["mae"], ctx),
+                        "Avg Bias (+ over / - under)": fmt_money(row["avg_bias"], ctx),
+                    }
+                    for row in acc["by_scenario"]
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+    if acc["comparisons"]:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Snapshot Date": fmt_dt(c["snapshot_date"]),
+                        "Target Date": fmt_dt(c["target_date"]),
+                        "Horizon": f"{c['horizon_days']}d",
+                        "Scenario": str(c["scenario"]).title(),
+                        "Projected": fmt_money(c["projected_cash"], ctx),
+                        "Actual": fmt_money(c["actual_cash"], ctx),
+                        "Error": fmt_money(c["error"], ctx),
+                    }
+                    for c in acc["comparisons"][:30]
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
 
 with tab_assumptions:
     st.subheader("Contributing Records & Explicit Assumptions")

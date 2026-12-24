@@ -16,6 +16,8 @@ from src.services.attachment_service import AttachmentService
 from src.services.backup_service import BackupService
 from src.services.csv_import_service import CSVImportService
 from src.services.health_service import FinancialHealthService
+from src.services.insight_telemetry_service import InsightTelemetryService
+from src.services.snapshot_service import ForecastSnapshotService
 
 __all__ = [
     "AuthService",
@@ -27,6 +29,7 @@ __all__ = [
     "PayablesService",
     "CashFlowService",
     "ForecastService",
+    "ForecastSnapshotService",
     "ReportService",
     "AlertService",
     "AnalyticsService",
@@ -34,4 +37,5 @@ __all__ = [
     "BackupService",
     "CSVImportService",
     "FinancialHealthService",
+    "InsightTelemetryService",
 ]
