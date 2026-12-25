@@ -635,6 +635,12 @@ def require_auth() -> tuple[str, str, dict]:
         st.warning("Please sign in from the main entry page to access this workspace.")
         st.stop()
 
+    # Re-attach persistent session token after Streamlit multipage navigation clears query params.
+    sess_tok = st.session_state.get("session_token")
+    if sess_tok and st.session_state.get("remember_session", False):
+        if st.query_params.get("session") != sess_tok:
+            st.query_params["session"] = sess_tok
+
     with get_db_session() as db:
         auth = AuthService(db)
         try:

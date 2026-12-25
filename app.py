@@ -43,6 +43,7 @@ def _set_user_session(user, session_token: str | None = None, remember: bool = T
     st.session_state["user_id"] = user.id
     st.session_state["user_name"] = user.name
     st.session_state["user_email"] = user.email
+    st.session_state["remember_session"] = bool(remember and session_token)
     if session_token:
         st.session_state["session_token"] = session_token
         if remember:
@@ -81,6 +82,7 @@ def _logout() -> None:
         "user_name",
         "user_email",
         "session_token",
+        "remember_session",
         "business_id",
         "business_name",
         "ai_messages",
@@ -436,6 +438,13 @@ def main() -> None:
             else:
                 _render_workspace_onboarding(user_id)
                 return
+
+    # Keep persistent session query param synced across st.navigation page switches
+    # (Streamlit clears query params on multipage navigation unless re-attached).
+    sess_tok = st.session_state.get("session_token")
+    if sess_tok and st.session_state.get("remember_session", False):
+        if st.query_params.get("session") != sess_tok:
+            st.query_params["session"] = sess_tok
 
     # Step 2 of 2 right after workspace creation — renders cleanly before sidebar/navigation mounts
     if st.session_state.get("onboarding_step") == "upload_docs":
