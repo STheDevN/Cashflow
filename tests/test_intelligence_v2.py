@@ -248,3 +248,117 @@ def test_rate_limiter_and_money_party_validation_hardening():
 
     with pytest.raises(ValueError, match="cannot be empty"):
         PartyUpdate(name="   ")
+
+
+def test_copilot_all_six_plain_english_questions(db, workspace):
+    """Verify all 6 plain-English Copilot questions work deterministically with zero DB mutation."""
+    from datetime import timedelta
+    from src.utils.dates import today_in_timezone
+
+    uid = workspace["user"].id
+    bid = workspace["business"].id
+    today = today_in_timezone(workspace["business"].timezone)
+
+    big_c = CustomerService(db).create_customer(uid, bid, PartyCreate(name="Mega Client"))
+    small_c = CustomerService(db).create_customer(uid, bid, PartyCreate(name="Small Client"))
+
+    # Overdue invoice (older) + upcoming invoice due in 10 days (delayed by 30d leaves 30d window!)
+    InvoiceService(db).create_invoice(
+        uid, bid, InvoiceCreate(
+            customer_id=small_c.id, invoice_number="INV-OLD-1",
+            issue_date=today - timedelta(days=50), due_date=today - timedelta(days=20),
+            subtotal=Decimal("5000.00"), status="issued",
+        )
+    )
+    InvoiceService(db).create_invoice(
+        uid, bid, InvoiceCreate(
+            customer_id=big_c.id, invoice_number="INV-MEGA-UP",
+            issue_date=today, due_date=today + timedelta(days=10),
+            subtotal=Decimal("40000.00"), status="issued",
+        )
+    )
+
+    # Prior 30d vs current 30d spend spike in Rent & Utilities
+    cat = PayablesService(db).list_categories(uid, bid, "expense")[0]
+    p_old = PayablesService(db).create_payable(
+        uid, bid, PayableCreate(
+            description="Prior bill", amount=Decimal("1000.00"),
+            bill_date=today - timedelta(days=40), due_date=today - timedelta(days=35),
+            category_id=cat.id,
+        )
+    )
+    PaymentService(db).record_payable_payment(
+        uid, bid, p_old.id, PaymentCreate(amount=Decimal("1000.00"), payment_date=today - timedelta(days=38))
+    )
+    p_new = PayablesService(db).create_payable(
+        uid, bid, PayableCreate(
+            description="Big spike bill", amount=Decimal("5000.00"),
+            bill_date=today - timedelta(days=5), due_date=today - timedelta(days=2),
+            category_id=cat.id,
+        )
+    )
+    PaymentService(db).record_payable_payment(
+        uid, bid, p_new.id, PaymentCreate(amount=Decimal("5000.00"), payment_date=today - timedelta(days=4))
+    )
+    # Two bills due within next 7 days
+    PayablesService(db).create_payable(
+        uid, bid, PayableCreate(
+            description="Week Bill A", amount=Decimal("2000.00"),
+            bill_date=today, due_date=today + timedelta(days=3),
+        )
+    )
+    PayablesService(db).create_payable(
+        uid, bid, PayableCreate(
+            description="Week Bill B", amount=Decimal("3000.00"),
+            bill_date=today, due_date=today + timedelta(days=5),
+        )
+    )
+
+    cash_before = CashFlowService(db).get_cash_balance(uid, bid, as_of=today)["current_cash"]
+    ai = AIAssistantService(db)
+
+    # 1. Top customers
+    q1 = ai.ask(uid, bid, "Which customers owe me the most money?")
+    assert "Mega Client" in q1.answer
+
+    # 2. Due this week (with total sum!)
+    q2 = ai.ask(uid, bid, "How much money do I need to pay this week?")
+    assert "5,000.00" in q2.answer
+    assert "Week Bill A" in q2.answer and "Week Bill B" in q2.answer
+
+    # 3. Financial health score explanation with exact point breakdown
+    q3 = ai.ask(uid, bid, "Why is my financial health score low?")
+    assert "/100" in q3.answer
+    assert "pts" in q3.answer
+
+    # 4. Expense increase / spike explanation
+    q4 = ai.ask(uid, bid, "What is causing my expenses to increase?")
+    assert cat.name in q4.answer
+    assert "%" in q4.answer
+
+    # 5. Follow up priority
+    q5 = ai.ask(uid, bid, "Which invoices should I follow up on first?")
+    assert "INV-OLD-1" in q5.answer
+
+    # 6. Per-customer 30-day delay simulation (read-only!)
+    q6 = ai.ask(uid, bid, "What happens if my biggest customer delays payment by 30 days?")
+    assert "Mega Client" in q6.answer
+    assert "40,000.00" in q6.answer
+    assert "read-only" in q6.answer.lower()
+
+    # 7. Next-level decision questions
+    q_dec = ai.ask(uid, bid, "Why did my cash balance decrease this month?")
+    assert "outflow" in q_dec.answer.lower() or "decreased" in q_dec.answer.lower()
+
+    q_late = ai.ask(uid, bid, "Which customers are repeatedly paying late?")
+    assert "2 or more" in q_late.answer.lower() or "paid late" in q_late.answer.lower()
+
+    q_hire = ai.ask(uid, bid, "Can I afford another employee?")
+    assert "recurring" in q_hire.answer.lower()
+
+    q_prio = ai.ask(uid, bid, "What should I prioritize this week?")
+    assert "INV-OLD-1" in q_prio.answer
+    assert "5,000.00" in q_prio.answer
+
+    cash_after = CashFlowService(db).get_cash_balance(uid, bid, as_of=today)["current_cash"]
+    assert cash_after == cash_before
