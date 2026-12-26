@@ -6,7 +6,12 @@ export const SITE = {
   description:
     "AI-assisted financial command centre for small businesses. Deterministic 30/60/90-day scenario forecasting, bulk PDF/image AI ingestion, Financial Health scoring, and a grounded Copilot — with zero bank login required.",
   appUrl: process.env.NEXT_PUBLIC_APP_URL?.trim() || "/login",
-  apiUrl: (process.env.NEXT_PUBLIC_API_URL?.trim() || "http://localhost:8000").replace(/\/+$/, ""),
+  apiUrl: (
+    process.env.NEXT_PUBLIC_API_URL?.trim() ||
+    (process.env.NODE_ENV === "production"
+      ? "https://cashflow-f2m7.onrender.com"
+      : "http://localhost:8000")
+  ).replace(/\/+$/, ""),
   supportEmail:
     process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() || "support@cashflowiq.example",
   lastUpdated: "25 December 2026",
