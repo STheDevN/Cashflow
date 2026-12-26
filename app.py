@@ -35,8 +35,14 @@ st.set_page_config(
     page_title="CashFlow IQ — Financial Command Centre",
     page_icon="💹",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
+if not (st.session_state.get("user_id") or st.query_params.get("session")):
+    # Hide sidebar immediately on frame 0 before any DB call so logged-out visitors see no flash.
+    st.markdown(
+        "<style>section[data-testid='stSidebar'], [data-testid='stSidebarCollapsedControl'] { display: none !important; }</style>",
+        unsafe_allow_html=True,
+    )
 
 
 def _set_user_session(user, session_token: str | None = None, remember: bool = True) -> None:

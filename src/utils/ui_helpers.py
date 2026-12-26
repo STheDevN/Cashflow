@@ -573,11 +573,15 @@ def status_badge_html(status_label: str) -> str:
     return f'<span class="cfiq-badge {cls}">{icon} {escape(status_label)}</span>'
 
 
+@st.cache_resource(show_spinner=False)
+def _init_db_once() -> bool:
+    init_db()
+    return True
+
+
 def ensure_db_ready() -> None:
-    """Initialize database schema once per session."""
-    if not st.session_state.get("_cfiq_db_initialized"):
-        init_db()
-        st.session_state["_cfiq_db_initialized"] = True
+    """Initialize database schema once per server process (avoids per-visitor startup delay)."""
+    _init_db_once()
 
 
 def flash_message(kind: str, text: str) -> None:
