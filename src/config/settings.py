@@ -218,19 +218,10 @@ def _resolve_database_url(raw_url: str) -> str:
 
 
 def _env_or_secret(key: str, default: str | None = None) -> str | None:
-    """Read a config value from os.environ first, falling back to Streamlit st.secrets."""
+    """Read a config value from environment variables (including .env)."""
     val = os.getenv(key)
     if val is not None and val != "":
         return val
-    try:
-        import streamlit as st
-
-        if hasattr(st, "secrets") and key in st.secrets:
-            secret_val = st.secrets[key]
-            return None if secret_val is None else str(secret_val)
-    except Exception:
-        # Outside a Streamlit runtime or no secrets.toml configured
-        pass
     return default
 
 
@@ -248,7 +239,7 @@ def _load_or_create_session_secret(app_env: str = "development") -> str:
         return env_secret
     if is_prod:
         raise RuntimeError(
-            "SESSION_SECRET environment variable or Streamlit secret is required when APP_ENV=production."
+            "SESSION_SECRET environment variable is required when APP_ENV=production."
         )
     secret_file = PROJECT_ROOT / ".session_secret"
     if secret_file.exists():

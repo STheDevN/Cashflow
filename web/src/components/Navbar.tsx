@@ -17,6 +17,10 @@ export function Navbar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
 
+  if (pathname.startsWith("/app") || pathname.startsWith("/login") || pathname.startsWith("/onboarding")) {
+    return null;
+  }
+
   return (
     <header className="sticky top-0 z-50 border-b border-white/[0.07] bg-[#050811]/75 backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
@@ -37,9 +41,7 @@ export function Navbar() {
         <nav className="hidden items-center gap-1 md:flex">
           {NAV_LINKS.map((item) => {
             const active =
-              item.href === "/"
-                ? pathname === "/"
-                : pathname.startsWith(item.href);
+              item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
             return (
               <Link
                 key={item.href}
@@ -57,23 +59,19 @@ export function Navbar() {
         </nav>
 
         <div className="hidden items-center gap-2.5 md:flex">
-          <a
-            href={SITE.appUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+          <Link
+            href="/login"
             className="rounded-lg px-3.5 py-2 text-sm font-medium text-slate-300 transition hover:bg-white/[0.05] hover:text-white"
           >
             Sign In
-          </a>
-          <a
-            href={SITE.appUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+          </Link>
+          <Link
+            href="/login"
             className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-sky-500 px-4 py-2 text-sm font-semibold text-white shadow-[0_6px_24px_rgba(37,99,235,0.38)] transition hover:brightness-110"
           >
             Launch App
             <ArrowUpRight className="h-4 w-4" />
-          </a>
+          </Link>
         </div>
 
         <button
@@ -98,15 +96,14 @@ export function Navbar() {
                 {item.label}
               </Link>
             ))}
-            <a
-              href={SITE.appUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+            <Link
+              href="/login"
+              onClick={() => setOpen(false)}
               className="mt-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-sky-500 px-4 py-2.5 text-sm font-semibold text-white"
             >
               Launch App
               <ArrowUpRight className="h-4 w-4" />
-            </a>
+            </Link>
           </div>
         </div>
       )}

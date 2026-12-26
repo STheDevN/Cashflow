@@ -1,8 +1,16 @@
+"use client";
+
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { TrendingUp } from "lucide-react";
 import { SITE } from "@/lib/site";
 
 export function Footer() {
+  const pathname = usePathname();
+  if (pathname.startsWith("/app") || pathname.startsWith("/login") || pathname.startsWith("/onboarding")) {
+    return null;
+  }
+
   return (
     <footer className="border-t border-white/[0.07] bg-[#03060d]">
       <div className="mx-auto max-w-7xl px-6 py-12">
@@ -32,26 +40,9 @@ export function Footer() {
               Product
             </h4>
             <ul className="mt-3 space-y-2 text-sm text-slate-400">
-              <li>
-                <Link href="/" className="transition hover:text-white">
-                  Home
-                </Link>
-              </li>
-              <li>
-                <Link href="/about" className="transition hover:text-white">
-                  About &amp; Principles
-                </Link>
-              </li>
-              <li>
-                <a
-                  href={SITE.appUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="transition hover:text-white"
-                >
-                  Open Command Centre
-                </a>
-              </li>
+              <li><Link href="/" className="transition hover:text-white">Home</Link></li>
+              <li><Link href="/about" className="transition hover:text-white">About &amp; Principles</Link></li>
+              <li><Link href="/login" className="transition hover:text-white">Open Command Centre</Link></li>
             </ul>
           </div>
 
@@ -60,19 +51,9 @@ export function Footer() {
               Trust &amp; Support
             </h4>
             <ul className="mt-3 space-y-2 text-sm text-slate-400">
-              <li>
-                <Link href="/privacy" className="transition hover:text-white">
-                  Privacy Policy &amp; Terms
-                </Link>
-              </li>
-              <li>
-                <Link href="/contact" className="transition hover:text-white">
-                  Contact &amp; Feedback
-                </Link>
-              </li>
-              <li className="font-mono text-xs text-slate-500">
-                {SITE.supportEmail}
-              </li>
+              <li><Link href="/privacy" className="transition hover:text-white">Privacy Policy &amp; Terms</Link></li>
+              <li><Link href="/contact" className="transition hover:text-white">Contact &amp; Feedback</Link></li>
+              <li className="font-mono text-xs text-slate-500">{SITE.supportEmail}</li>
             </ul>
           </div>
         </div>
@@ -80,7 +61,7 @@ export function Footer() {
         <div className="mt-10 flex flex-col items-start justify-between gap-2 border-t border-white/[0.06] pt-6 text-xs text-slate-500 sm:flex-row sm:items-center">
           <span>© 2026 {SITE.brand}. Pilot Release.</span>
           <span className="font-mono text-[11px]">
-            Built with exact Decimal math · Postgres 16 · Cloudflare R2 · Groq AI
+            Next.js 15 · FastAPI · HttpOnly Cookies · Postgres 16 · R2 · Groq AI
           </span>
         </div>
       </div>

@@ -26,7 +26,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Byte-compile check
-        run: python -m compileall -q app.py pages src sample_data tests migrations
+        run: python -m compileall -q api src sample_data tests migrations
 
       - name: Run Alembic migrations & verify zero schema drift (SQLite)
         env:

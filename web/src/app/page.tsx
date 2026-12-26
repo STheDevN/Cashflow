@@ -80,15 +80,13 @@ export default function HomePage() {
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <a
-                href={SITE.appUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+              <Link
+                href="/login"
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 via-sky-500 to-emerald-500 px-6 py-3 text-sm font-semibold text-white shadow-[0_10px_35px_rgba(37,99,235,0.45)] transition hover:brightness-110"
               >
                 Create Free Workspace
                 <ArrowUpRight className="h-4 w-4" />
-              </a>
+              </Link>
               <Link
                 href="/about"
                 className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/[0.04] px-6 py-3 text-sm font-semibold text-slate-200 transition hover:bg-white/[0.08]"
@@ -291,15 +289,13 @@ export default function HomePage() {
               live records. No bank credentials required.
             </p>
             <div className="mt-7 flex flex-wrap justify-center gap-3">
-              <a
-                href={SITE.appUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+              <Link
+                href="/login"
                 className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3 text-sm font-bold text-slate-950 shadow-lg transition hover:bg-slate-100"
               >
                 Launch CashFlow IQ
                 <ArrowUpRight className="h-4 w-4" />
-              </a>
+              </Link>
               <Link
                 href="/privacy"
                 className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-6 py-3 text-sm font-semibold text-white transition hover:bg-white/[0.12]"
