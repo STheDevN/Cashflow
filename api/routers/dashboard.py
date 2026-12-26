@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from api.deps import biz_as_of, get_db, resolve_active_business
 from api.serializers import dec_str, iso, serialize_business
 from src.database.models import Business, User
+from src.database.read_cache import read_cache_scope
 from src.services.alert_service import AlertService
 from src.services.cashflow_service import CashFlowService
 from src.services.forecast_service import ForecastService
@@ -81,16 +82,17 @@ def get_overview(
     fc_svc = ForecastService(db)
     alert_svc = AlertService(db)
 
-    alert_svc.sync_alerts(user.id, biz.id, as_of=as_of)
-    cash = cash_svc.get_cash_balance(user.id, biz.id, as_of=as_of)
-    period = cash_svc.get_period_summary(user.id, biz.id, start_dt, end_dt)
-    trend = cash_svc.get_cash_trend(user.id, biz.id, start_dt, end_dt)
-    recent = cash_svc.get_recent_activity(user.id, biz.id, limit=8)
-    rec = rec_svc.get_summary(user.id, biz.id, as_of=as_of)
-    pay = pay_svc.get_summary(user.id, biz.id, window_days=biz.alert_window_days or 14, as_of=as_of)
-    fc30 = fc_svc.generate_forecast(user.id, biz.id, horizon_days=30, granularity="week", as_of=as_of)
-    active_alerts = alert_svc.list_alerts(user.id, biz.id, status="active")
-    health = FinancialHealthService(db).build_report(user.id, biz.id, as_of=as_of)
+    with read_cache_scope(db):
+        alert_svc.sync_alerts(user.id, biz.id, as_of=as_of)
+        cash = cash_svc.get_cash_balance(user.id, biz.id, as_of=as_of)
+        period = cash_svc.get_period_summary(user.id, biz.id, start_dt, end_dt)
+        trend = cash_svc.get_cash_trend(user.id, biz.id, start_dt, end_dt)
+        recent = cash_svc.get_recent_activity(user.id, biz.id, limit=8)
+        rec = rec_svc.get_summary(user.id, biz.id, as_of=as_of)
+        pay = pay_svc.get_summary(user.id, biz.id, window_days=biz.alert_window_days or 14, as_of=as_of)
+        fc30 = fc_svc.generate_forecast(user.id, biz.id, horizon_days=30, granularity="week", as_of=as_of)
+        active_alerts = alert_svc.list_alerts(user.id, biz.id, status="active")
+        health = FinancialHealthService(db).build_report(user.id, biz.id, as_of=as_of)
 
     is_empty = not (
         rec["active_count"] > 0
@@ -214,7 +216,8 @@ def get_health_report(
 ):
     user, biz = ctx
     as_of = biz_as_of(biz)
-    rep = FinancialHealthService(db).build_report(user.id, biz.id, as_of=as_of)
+    with read_cache_scope(db):
+        rep = FinancialHealthService(db).build_report(user.id, biz.id, as_of=as_of)
     comp = rep.comparison_30d
     return {
         "as_of": iso(rep.as_of),

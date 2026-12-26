@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from api.deps import biz_as_of, get_db, resolve_active_business
 from api.serializers import dec_str, iso
 from src.database.models import Business, User
+from src.database.read_cache import read_cache_scope
 from src.schemas.cashflow import CashTransactionCreate
 from src.services.alert_service import AlertService
 from src.services.cashflow_service import CashFlowService
@@ -154,9 +155,10 @@ def get_forecast(
     db: Session = Depends(get_db),
 ):
     user, biz = ctx
-    fc = ForecastService(db).generate_forecast(
-        user.id, biz.id, horizon_days=horizon_days, granularity=granularity, as_of=biz_as_of(biz)
-    )
+    with read_cache_scope(db):
+        fc = ForecastService(db).generate_forecast(
+            user.id, biz.id, horizon_days=horizon_days, granularity=granularity, as_of=biz_as_of(biz)
+        )
     return {"currency": biz.base_currency, "forecast": _serialize_fc(fc)}
 
 
@@ -168,9 +170,10 @@ def get_scenarios(
     db: Session = Depends(get_db),
 ):
     user, biz = ctx
-    res = ForecastService(db).generate_scenarios(
-        user.id, biz.id, horizon_days=horizon_days, granularity=granularity, as_of=biz_as_of(biz)
-    )
+    with read_cache_scope(db):
+        res = ForecastService(db).generate_scenarios(
+            user.id, biz.id, horizon_days=horizon_days, granularity=granularity, as_of=biz_as_of(biz)
+        )
     return {
         "currency": biz.base_currency,
         "adjusted_customer_count": res["adjusted_customer_count"],
@@ -187,17 +190,18 @@ def simulate_what_if(
     db: Session = Depends(get_db),
 ):
     user, biz = ctx
-    fc = ForecastService(db).simulate_what_if(
-        user.id,
-        biz.id,
-        horizon_days=max(7, min(180, body.horizon_days)),
-        granularity=body.granularity,
-        collection_delay_days=max(0, min(90, body.collection_delay_days)),
-        extra_expense_amount=Decimal(str(body.extra_expense_amount or "0")),
-        extra_expense_day=max(1, body.extra_expense_day),
-        collection_rate_pct=max(0, min(100, body.collection_rate_pct)),
-        as_of=biz_as_of(biz),
-    )
+    with read_cache_scope(db):
+        fc = ForecastService(db).simulate_what_if(
+            user.id,
+            biz.id,
+            horizon_days=max(7, min(180, body.horizon_days)),
+            granularity=body.granularity,
+            collection_delay_days=max(0, min(90, body.collection_delay_days)),
+            extra_expense_amount=Decimal(str(body.extra_expense_amount or "0")),
+            extra_expense_day=max(1, body.extra_expense_day),
+            collection_rate_pct=max(0, min(100, body.collection_rate_pct)),
+            as_of=biz_as_of(biz),
+        )
     return {"currency": biz.base_currency, "simulation": _serialize_fc(fc)}
 
 

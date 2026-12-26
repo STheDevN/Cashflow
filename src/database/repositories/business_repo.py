@@ -6,12 +6,17 @@ from datetime import date
 from decimal import Decimal
 
 from src.database.models import Business, BusinessMembership
+from src.database.read_cache import cached_read
 from src.database.repositories.base import BaseRepository
 
 
 class BusinessRepository(BaseRepository):
     def get_by_id(self, business_id: str) -> Business | None:
-        return self.db.query(Business).filter(Business.id == business_id).first()
+        return cached_read(
+            self.db,
+            ("business", business_id),
+            lambda: self.db.query(Business).filter(Business.id == business_id).first(),
+        )
 
     def list_for_user(self, user_id: str) -> list[Business]:
         return (

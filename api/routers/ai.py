@@ -10,6 +10,7 @@ from api.deps import get_db, resolve_active_business
 from src.ai.assistant import AIAssistantService
 from src.config.settings import get_settings
 from src.database.models import Business, User
+from src.database.read_cache import read_cache_scope
 
 router = APIRouter()
 
@@ -37,7 +38,8 @@ def ask_copilot(
     db: Session = Depends(get_db),
 ):
     user, biz = ctx
-    resp = AIAssistantService(db).ask(user.id, biz.id, body.question)
+    with read_cache_scope(db):
+        resp = AIAssistantService(db).ask(user.id, biz.id, body.question)
     return {
         "answer": resp.answer,
         "mode": resp.mode,

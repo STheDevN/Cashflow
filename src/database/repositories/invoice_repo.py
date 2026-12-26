@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy.orm import joinedload
 
 from src.database.models import Invoice, InvoicePayment
+from src.database.read_cache import cached_read
 from src.database.repositories.base import BaseRepository
 
 
@@ -28,14 +29,19 @@ class InvoiceRepository(BaseRepository):
         )
 
     def list(self, business_id: str, *, customer_id: str | None = None) -> list[Invoice]:
-        query = (
-            self.db.query(Invoice)
-            .options(joinedload(Invoice.customer), joinedload(Invoice.payments))
-            .filter(Invoice.business_id == business_id)
-        )
+        def _load_all() -> list[Invoice]:
+            return (
+                self.db.query(Invoice)
+                .options(joinedload(Invoice.customer), joinedload(Invoice.payments))
+                .filter(Invoice.business_id == business_id)
+                .order_by(Invoice.due_date.asc(), Invoice.created_at.desc())
+                .all()
+            )
+
+        rows = cached_read(self.db, ("invoices", business_id), _load_all)
         if customer_id:
-            query = query.filter(Invoice.customer_id == customer_id)
-        return query.order_by(Invoice.due_date.asc(), Invoice.created_at.desc()).all()
+            return [r for r in rows if r.customer_id == customer_id]
+        return list(rows)
 
     def create(self, business_id: str, **kwargs) -> Invoice:
         invoice = Invoice(business_id=business_id, **kwargs)

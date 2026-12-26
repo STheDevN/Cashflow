@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy.orm import joinedload
 
 from src.database.models import Payable, PayablePayment
+from src.database.read_cache import cached_read
 from src.database.repositories.base import BaseRepository
 
 
@@ -28,20 +29,25 @@ class PayableRepository(BaseRepository):
         supplier_id: str | None = None,
         category_id: str | None = None,
     ) -> list[Payable]:
-        query = (
-            self.db.query(Payable)
-            .options(
-                joinedload(Payable.supplier),
-                joinedload(Payable.category),
-                joinedload(Payable.payments),
+        def _load_all() -> list[Payable]:
+            return (
+                self.db.query(Payable)
+                .options(
+                    joinedload(Payable.supplier),
+                    joinedload(Payable.category),
+                    joinedload(Payable.payments),
+                )
+                .filter(Payable.business_id == business_id)
+                .order_by(Payable.due_date.asc().nulls_last(), Payable.bill_date.desc())
+                .all()
             )
-            .filter(Payable.business_id == business_id)
-        )
+
+        rows = cached_read(self.db, ("payables", business_id), _load_all)
         if supplier_id:
-            query = query.filter(Payable.supplier_id == supplier_id)
+            rows = [r for r in rows if r.supplier_id == supplier_id]
         if category_id:
-            query = query.filter(Payable.category_id == category_id)
-        return query.order_by(Payable.due_date.asc().nulls_last(), Payable.bill_date.desc()).all()
+            rows = [r for r in rows if r.category_id == category_id]
+        return list(rows)
 
     def create(self, business_id: str, **kwargs) -> Payable:
         payable = Payable(business_id=business_id, **kwargs)

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from api.deps import biz_as_of, get_db, resolve_active_business
 from api.serializers import dec_str, iso
 from src.database.models import Business, User
+from src.database.read_cache import read_cache_scope
 from src.schemas.party import PartyCreate, PartyUpdate
 from src.services.analytics_service import AnalyticsService
 from src.services.csv_import_service import CSVImportService
@@ -51,15 +52,16 @@ def list_customers(
 ):
     user, biz = ctx
     as_of = biz_as_of(biz)
-    customers = CustomerService(db).list_customers(
-        user.id, biz.id, include_archived=include_archived, search=search
-    )
-    analytics = {
-        a.customer_id: a
-        for a in AnalyticsService(db).get_customer_analytics(
-            user.id, biz.id, include_archived=True, as_of=as_of
+    with read_cache_scope(db):
+        customers = CustomerService(db).list_customers(
+            user.id, biz.id, include_archived=include_archived, search=search
         )
-    }
+        analytics = {
+            a.customer_id: a
+            for a in AnalyticsService(db).get_customer_analytics(
+                user.id, biz.id, include_archived=True, as_of=as_of
+            )
+        }
     items = []
     for c in customers:
         a = analytics.get(c.id)
@@ -185,15 +187,16 @@ def list_suppliers(
 ):
     user, biz = ctx
     as_of = biz_as_of(biz)
-    suppliers = SupplierService(db).list_suppliers(
-        user.id, biz.id, include_archived=include_archived, search=search
-    )
-    analytics = {
-        a.supplier_id: a
-        for a in AnalyticsService(db).get_supplier_analytics(
-            user.id, biz.id, include_archived=True, as_of=as_of
+    with read_cache_scope(db):
+        suppliers = SupplierService(db).list_suppliers(
+            user.id, biz.id, include_archived=include_archived, search=search
         )
-    }
+        analytics = {
+            a.supplier_id: a
+            for a in AnalyticsService(db).get_supplier_analytics(
+                user.id, biz.id, include_archived=True, as_of=as_of
+            )
+        }
     items = []
     for s in suppliers:
         a = analytics.get(s.id)
